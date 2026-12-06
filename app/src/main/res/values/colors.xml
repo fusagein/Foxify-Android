@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="foxify_bg">#FF080808</color>
+    <color name="foxify_surface">#FF161616</color>
+    <color name="foxify_accent">#FFFF6B00</color>
+    <color name="ic_launcher_background">#FF070707</color>
+</resources>

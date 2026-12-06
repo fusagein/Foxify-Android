@@ -1,0 +1,617 @@
+package app.foxify.vpn.network
+
+import app.foxify.vpn.data.FoxifyStore
+import app.foxify.vpn.model.AccountSession
+import app.foxify.vpn.model.LogLevel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+
+sealed interface FxALoginOutcome {
+    data class Authorized(val session: AccountSession) : FxALoginOutcome
+    data class NeedsEmailCode(val email: String) : FxALoginOutcome
+    data class NeedsTotpCode(val email: String) : FxALoginOutcome
+}
+
+class AccountSessionExpiredException(message: String) : Exception(message)
+
+class FxAApiException(
+    message: String,
+    val httpStatus: Int,
+    val errno: Int = 0
+) : Exception(message)
+
+/**
+ * Real Mozilla Firefox Accounts (`https://api.accounts.firefox.com/v1`) client
+ * supporting browser WebView/WebChannel sign-in + password stretch (`onepw`),
+ * email 2FA & TOTP 2FA verification, OAuth `fxa-credentials` + PKCE `S256` fallback,
+ * automatic Fastly anti-bot challenge solving (HTTP 406), automatic token refresh,
+ * and token revocation.
+ */
+class FirefoxAccountsClient(
+    private val store: FoxifyStore,
+    private val controlHttp: ControlPlaneHttp,
+    private val fastlySolver: FastlyChallengeSolver = FastlyChallengeSolver(controlHttp)
+) {
+    companion object {
+        const val CLIENT_ID = "5882386c6d801776"
+        const val SCOPE = "profile https://identity.mozilla.com/apps/vpn"
+        const val BROWSER_LOGIN_URL =
+            "https://accounts.firefox.com/?context=fx_desktop_v3&service=sync&action=email"
+
+        private const val LOGIN_URL = "https://api.accounts.firefox.com/v1/account/login?keys=false"
+        private const val VERIFY_EMAIL_URL = "https://api.accounts.firefox.com/v1/session/verify_code"
+        private const val RESEND_EMAIL_URL = "https://api.accounts.firefox.com/v1/session/resend_code"
+        private const val VERIFY_TOTP_URL = "https://api.accounts.firefox.com/v1/session/verify/totp"
+        private const val RECOVERY_STATUS_URL = "https://api.accounts.firefox.com/v1/recovery_email/status"
+        private const val PROFILE_URL = "https://api.accounts.firefox.com/v1/account/profile"
+        private const val AUTHORIZATION_URL = "https://api.accounts.firefox.com/v1/oauth/authorization"
+        private const val TOKEN_URL = "https://oauth.accounts.firefox.com/v1/token"
+        private const val FALLBACK_TOKEN_URL = "https://api.accounts.firefox.com/v1/oauth/token"
+        private const val SESSION_DESTROY_URL = "https://api.accounts.firefox.com/v1/session/destroy"
+        private const val OAUTH_DESTROY_URL = "https://api.accounts.firefox.com/v1/oauth/destroy"
+
+        private const val MAX_CHALLENGE_ATTEMPTS = 3
+        private val SESSION_TOKEN_REGEX = Regex("^[0-9a-f]{64}$")
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    }
+
+    private data class PendingLogin(
+        val sessionTokenHex: String,
+        val uid: String,
+        val email: String
+    )
+
+    private data class OAuthTokens(
+        val accessToken: String,
+        val refreshToken: String,
+        val expiresInSec: Long
+    )
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val refreshMutex = Mutex()
+    private val pendingLock = Any()
+    private var pendingLogin: PendingLogin? = null
+    @Volatile
+    private var authEpoch: Int = 0
+
+    suspend fun startLogin(rawEmail: String, password: String): FxALoginOutcome =
+        withContext(Dispatchers.IO) {
+            val email = rawEmail.trim().lowercase(Locale.ROOT)
+            require(email.isNotEmpty() && email.contains("@")) {
+                "Enter a valid Mozilla account email address."
+            }
+            require(password.isNotEmpty()) {
+                "Enter your Mozilla account password."
+            }
+
+            val authPw = FxACrypto.deriveAuthPwHex(email, password)
+            val bodyWithMethod = buildJsonObject {
+                put("email", email)
+                put("authPW", authPw)
+                put("verificationMethod", "email-2fa")
+            }.toString()
+
+            val responseObj = try {
+                executeJson("POST", LOGIN_URL, bodyWithMethod)
+            } catch (ex: FxAApiException) {
+                when {
+                    ex.errno == 107 -> {
+                        val fallbackBody = buildJsonObject {
+                            put("email", email)
+                            put("authPW", authPw)
+                        }.toString()
+                        executeJson("POST", LOGIN_URL, fallbackBody)
+                    }
+                    ex.errno == 104 || ex.errno == 138 -> {
+                        throw IllegalStateException("This Mozilla account email is not confirmed yet. Confirm it in your inbox and retry.")
+                    }
+                    ex.errno == 102 || ex.errno == 103 || ex.errno == 127 || ex.httpStatus in listOf(400, 401) -> {
+                        throw IllegalArgumentException("Incorrect Mozilla account email or password.")
+                    }
+                    else -> throw ex
+                }
+            }
+
+            val sessionToken = responseObj.str("sessionToken")
+            if (sessionToken.isEmpty()) {
+                throw IllegalStateException("Mozilla Accounts did not return a session token.")
+            }
+            val uid = responseObj.str("uid")
+            synchronized(pendingLock) {
+                pendingLogin = PendingLogin(sessionTokenHex = sessionToken, uid = uid, email = email)
+            }
+
+            val verified = responseObj["verified"]?.jsonPrimitive?.booleanOrNull == true
+            if (!verified) {
+                val method = responseObj.str("verificationMethod").lowercase(Locale.ROOT)
+                return@withContext if (method.contains("totp")) {
+                    FxALoginOutcome.NeedsTotpCode(email)
+                } else {
+                    FxALoginOutcome.NeedsEmailCode(email)
+                }
+            }
+
+            val session = completePendingLogin()
+            FxALoginOutcome.Authorized(session)
+        }
+
+    /**
+     * Completes sign-in from the in-app Chromium WebView (`WebChannel` `fxaccounts:login` sessionToken).
+     * Imports any Fastly clearance cookies earned by the WebView first, verifies session status,
+     * exchanges for OAuth tokens (`fxa-credentials` -> PKCE `S256` fallback), and persists the session.
+     */
+    suspend fun completeBrowserLogin(rawSessionToken: String, hintEmail: String = ""): AccountSession =
+        withContext(Dispatchers.IO) {
+            val cleanToken = rawSessionToken.trim().replace(Regex("[\\s\"]"), "").lowercase(Locale.ROOT)
+            require(SESSION_TOKEN_REGEX.matches(cleanToken)) {
+                "Sign-in page did not provide a valid Mozilla session token."
+            }
+
+            controlHttp.cookieJar.importFromWebView(
+                listOf(
+                    "https://accounts.firefox.com/",
+                    "https://api.accounts.firefox.com/",
+                    "https://oauth.accounts.firefox.com/"
+                )
+            )
+
+            val creds = FxACrypto.deriveHawkSessionCredentials(cleanToken)
+
+            // Wait briefly if the browser sign-in flow still needs confirmation (usually instant via WebView)
+            var verified = false
+            var resolvedEmail = hintEmail.trim().lowercase(Locale.ROOT)
+            var resolvedUid = ""
+            for (attempt in 0 until 20) {
+                val statusObj = runCatching {
+                    executeJson(
+                        method = "GET",
+                        url = RECOVERY_STATUS_URL,
+                        jsonBody = null,
+                        hawkCreds = creds,
+                        allowBrowserUaFallback = true
+                    )
+                }.getOrNull()
+                if (statusObj != null) {
+                    if (resolvedEmail.isBlank()) {
+                        resolvedEmail = statusObj.str("email").trim().lowercase(Locale.ROOT)
+                    }
+                    if (statusObj["verified"]?.jsonPrimitive?.booleanOrNull == true) {
+                        verified = true
+                        break
+                    }
+                }
+                delay(1500L)
+            }
+            if (!verified) {
+                // Check once more directly before proceeding; some sessions omit recovery_email/status
+                val profileObj = runCatching {
+                    executeJson(
+                        method = "GET",
+                        url = PROFILE_URL,
+                        jsonBody = null,
+                        hawkCreds = creds,
+                        allowBrowserUaFallback = true
+                    )
+                }.getOrNull()
+                if (profileObj != null) {
+                    if (resolvedEmail.isBlank()) resolvedEmail = profileObj.str("email").trim().lowercase(Locale.ROOT)
+                    resolvedUid = profileObj.str("uid")
+                }
+            }
+
+            val tokens = obtainOAuthTokens(creds)
+            destroySessionBestEffort(creds)
+
+            val nowSec = System.currentTimeMillis() / 1000L
+            val session = AccountSession(
+                email = resolvedEmail.ifBlank { "mozilla-account" },
+                uid = resolvedUid,
+                accessToken = tokens.accessToken,
+                refreshToken = tokens.refreshToken,
+                expiresAtEpochSec = nowSec + (if (tokens.expiresInSec > 0) tokens.expiresInSec else 86_400L)
+            )
+            store.saveAccountSession(session)
+            synchronized(pendingLock) { pendingLogin = null }
+            session
+        }
+
+    suspend fun verifyEmailCode(code: String): AccountSession = withContext(Dispatchers.IO) {
+        verifyCodeInternal(code = code, isTotp = false)
+    }
+
+    suspend fun verifyTotpCode(code: String): AccountSession = withContext(Dispatchers.IO) {
+        verifyCodeInternal(code = code, isTotp = true)
+    }
+
+    suspend fun resendEmailCode() = withContext(Dispatchers.IO) {
+        val pending = synchronized(pendingLock) { pendingLogin }
+            ?: throw IllegalStateException("No active sign-in session. Start sign-in again.")
+        val creds = FxACrypto.deriveHawkSessionCredentials(pending.sessionTokenHex)
+        executeJson("POST", RESEND_EMAIL_URL, "{}", hawkCreds = creds)
+    }
+
+    private suspend fun verifyCodeInternal(code: String, isTotp: Boolean): AccountSession {
+        val trimmed = code.trim()
+        require(trimmed.isNotEmpty()) { "Enter the verification code." }
+        val pending = synchronized(pendingLock) { pendingLogin }
+            ?: throw IllegalStateException("No active sign-in session. Start sign-in again.")
+        val creds = FxACrypto.deriveHawkSessionCredentials(pending.sessionTokenHex)
+
+        val payload = if (isTotp) {
+            buildJsonObject {
+                put("code", trimmed)
+                put("service", "sync")
+            }.toString()
+        } else {
+            buildJsonObject {
+                put("code", trimmed)
+            }.toString()
+        }
+        val url = if (isTotp) VERIFY_TOTP_URL else VERIFY_EMAIL_URL
+        try {
+            val res = executeJson("POST", url, payload, hawkCreds = creds)
+            if (isTotp) {
+                val success = res["success"]?.jsonPrimitive?.booleanOrNull
+                if (success == false) {
+                    throw IllegalArgumentException("Invalid authenticator (TOTP) code.")
+                }
+            }
+        } catch (ex: FxAApiException) {
+            throw IllegalArgumentException("Verification code rejected: ${ex.message}")
+        }
+        return completePendingLogin()
+    }
+
+    private suspend fun completePendingLogin(): AccountSession {
+        val pending = synchronized(pendingLock) { pendingLogin }
+            ?: throw IllegalStateException("No pending Mozilla sign-in found.")
+        val creds = FxACrypto.deriveHawkSessionCredentials(pending.sessionTokenHex)
+        val tokens = obtainOAuthTokens(creds)
+        destroySessionBestEffort(creds)
+
+        val nowSec = System.currentTimeMillis() / 1000L
+        val session = AccountSession(
+            email = pending.email,
+            uid = pending.uid,
+            accessToken = tokens.accessToken,
+            refreshToken = tokens.refreshToken,
+            expiresAtEpochSec = nowSec + (if (tokens.expiresInSec > 0) tokens.expiresInSec else 86_400L)
+        )
+        store.saveAccountSession(session)
+        synchronized(pendingLock) {
+            pendingLogin = null
+        }
+        return session
+    }
+
+    private suspend fun obtainOAuthTokens(creds: FxACrypto.HawkSessionCredentials): OAuthTokens {
+        // Primary path: direct fxa-credentials grant
+        val directPayload = buildJsonObject {
+            put("client_id", CLIENT_ID)
+            put("grant_type", "fxa-credentials")
+            put("scope", SCOPE)
+            put("access_type", "offline")
+        }.toString()
+        try {
+            val obj = executeJson(
+                method = "POST",
+                url = FALLBACK_TOKEN_URL,
+                jsonBody = directPayload,
+                hawkCreds = creds,
+                fallbackUrl = TOKEN_URL,
+                allowBrowserUaFallback = true
+            )
+            val parsed = parseTokens(obj)
+            if (parsed.accessToken.isNotEmpty()) return parsed
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Fall back to OAuth authorization code + PKCE S256
+        }
+
+        val pkce = FxACrypto.generatePkcePair()
+        val authPayload = buildJsonObject {
+            put("client_id", CLIENT_ID)
+            put("response_type", "code")
+            put("scope", SCOPE)
+            put("state", pkce.state)
+            put("access_type", "offline")
+            put("code_challenge", pkce.challenge)
+            put("code_challenge_method", "S256")
+        }.toString()
+        val authObj = executeJson(
+            method = "POST",
+            url = AUTHORIZATION_URL,
+            jsonBody = authPayload,
+            hawkCreds = creds,
+            allowBrowserUaFallback = true
+        )
+        val code = authObj.str("code")
+        val returnedState = authObj.str("state")
+        if (code.isEmpty() || returnedState != pkce.state) {
+            throw IllegalStateException("Mozilla OAuth PKCE authorization state mismatch.")
+        }
+        val exchangePayload = buildJsonObject {
+            put("client_id", CLIENT_ID)
+            put("grant_type", "authorization_code")
+            put("code", code)
+            put("code_verifier", pkce.verifier)
+        }.toString()
+        return exchangeTokenEndpoint(exchangePayload)
+    }
+
+    private suspend fun exchangeTokenEndpoint(payload: String): OAuthTokens {
+        val obj = executeJson(
+            method = "POST",
+            url = TOKEN_URL,
+            jsonBody = payload,
+            fallbackUrl = FALLBACK_TOKEN_URL,
+            allowBrowserUaFallback = true
+        )
+        val parsed = parseTokens(obj)
+        if (parsed.accessToken.isEmpty()) {
+            throw IllegalStateException("Mozilla OAuth response omitted access_token.")
+        }
+        return parsed
+    }
+
+    private suspend fun destroySessionBestEffort(creds: FxACrypto.HawkSessionCredentials) {
+        try {
+            executeJson("POST", SESSION_DESTROY_URL, "{}", hawkCreds = creds)
+        } catch (_: Exception) {
+            // Best-effort cleanup of temporary FxA login session
+        }
+    }
+
+    suspend fun getValidAccessToken(forceRefresh: Boolean = false): String =
+        refreshMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = store.account.value
+                    ?: throw AccountSessionExpiredException("Sign in with a Mozilla account first.")
+                val nowSec = System.currentTimeMillis() / 1000L
+                if (!forceRefresh && current.accessToken.isNotBlank() && nowSec < current.expiresAtEpochSec - 120) {
+                    return@withContext current.accessToken
+                }
+                if (current.refreshToken.isBlank()) {
+                    if (current.accessToken.isNotBlank() && nowSec < current.expiresAtEpochSec) {
+                        return@withContext current.accessToken
+                    }
+                    throw AccountSessionExpiredException("Mozilla session expired. Please sign in again.")
+                }
+
+                val capturedEpoch = authEpoch
+                val refreshPayload = buildJsonObject {
+                    put("client_id", CLIENT_ID)
+                    put("grant_type", "refresh_token")
+                    put("refresh_token", current.refreshToken)
+                    put("scope", SCOPE)
+                }.toString()
+
+                try {
+                    val refreshed = exchangeTokenEndpoint(refreshPayload)
+                    if (capturedEpoch != authEpoch) {
+                        throw AccountSessionExpiredException("Account changed during token refresh.")
+                    }
+                    val updatedSession = current.copy(
+                        accessToken = refreshed.accessToken,
+                        refreshToken = refreshed.refreshToken.ifBlank { current.refreshToken },
+                        expiresAtEpochSec = (System.currentTimeMillis() / 1000L) +
+                            (if (refreshed.expiresInSec > 0) refreshed.expiresInSec else 86_400L)
+                    )
+                    store.saveAccountSession(updatedSession)
+                    updatedSession.accessToken
+                } catch (ex: FxAApiException) {
+                    val isPermanent = ex.httpStatus in listOf(401, 403) ||
+                        ex.errno == 108 ||
+                        (ex.httpStatus == 400 && (
+                            ex.message.orEmpty().contains("invalid_grant", ignoreCase = true) ||
+                                ex.message.orEmpty().contains("invalid token", ignoreCase = true)
+                            ))
+                    if (isPermanent) {
+                        if (capturedEpoch == authEpoch) {
+                            store.wipeCredentials()
+                        }
+                        throw AccountSessionExpiredException("Mozilla session was revoked or expired. Please sign in again.")
+                    }
+                    throw ex
+                }
+            }
+        }
+
+    suspend fun logoutAndWipe() = withContext(Dispatchers.IO) {
+        authEpoch++
+        synchronized(pendingLock) { pendingLogin = null }
+        val existing = store.account.value
+        store.wipeCredentials()
+
+        if (existing != null) {
+            for ((hint, token) in listOf(
+                "refresh_token" to existing.refreshToken,
+                "access_token" to existing.accessToken
+            )) {
+                if (token.isBlank()) continue
+                try {
+                    val payload = buildJsonObject {
+                        put("client_id", CLIENT_ID)
+                        put("token_type_hint", hint)
+                        put("token", token)
+                    }.toString()
+                    executeJson("POST", OAUTH_DESTROY_URL, payload)
+                } catch (_: Exception) {
+                    // Best-effort remote token revocation; local credentials are already wiped
+                }
+            }
+        }
+    }
+
+    private suspend fun executeJson(
+        method: String,
+        url: String,
+        jsonBody: String?,
+        hawkCreds: FxACrypto.HawkSessionCredentials? = null,
+        fallbackUrl: String? = null,
+        allowBrowserUaFallback: Boolean = false
+    ): JsonObject {
+        val bodyBytes = jsonBody?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+
+        fun buildHeadersMap(targetUrl: String): Map<String, String> {
+            val map = linkedMapOf(
+                "Accept" to "application/json",
+                "Accept-Encoding" to "identity"
+            )
+            if (hawkCreds != null) {
+                map["Authorization"] = FxACrypto.buildHawkAuthorizationHeader(
+                    method = method,
+                    rawUrl = targetUrl,
+                    tokenIdHex = hawkCreds.tokenIdHex,
+                    reqHmacKey = hawkCreds.reqHmacKey,
+                    jsonPayloadUtf8 = bodyBytes
+                )
+            }
+            return map
+        }
+
+        fun buildRequest(targetUrl: String, userAgent: String): Request {
+            val builder = Request.Builder()
+                .url(targetUrl)
+                .header("User-Agent", userAgent)
+            for ((k, v) in buildHeadersMap(targetUrl)) {
+                builder.header(k, v)
+            }
+            val reqBody = jsonBody?.toRequestBody(JSON_MEDIA)
+            builder.method(method, reqBody)
+            return builder.build()
+        }
+
+        fun parseApiResponse(code: Int, raw: String): JsonObject {
+            if (code >= 400) {
+                var errMsg = "HTTP $code from Mozilla Accounts"
+                var errno = 0
+                try {
+                    val parsed = json.parseToJsonElement(raw).jsonObject
+                    parsed["message"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }?.let { errMsg = it }
+                    errno = parsed["errno"]?.jsonPrimitive?.intOrNull ?: 0
+                } catch (_: Exception) {
+                }
+                throw FxAApiException(errMsg, code, errno)
+            }
+            return if (raw.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(raw).jsonObject
+        }
+
+        var attempt = 0
+        var lastRaw = ""
+        var lastCode = 0
+        var sawInteractiveError: InteractiveVerificationRequiredException? = null
+
+        while (attempt < MAX_CHALLENGE_ATTEMPTS) {
+            attempt++
+            val resp = controlHttp.client.newCall(buildRequest(url, ControlPlaneHttp.USER_AGENT)).execute()
+            val raw = resp.use { it.body?.string().orEmpty() }
+            val code = resp.code
+            lastRaw = raw
+            lastCode = code
+
+            val isChallenged = code == 406 || FastlyChallengeSolver.isChallengePage(raw)
+            if (!isChallenged) {
+                return parseApiResponse(code, raw)
+            }
+
+            if (attempt == 1 && fallbackUrl != null && fallbackUrl != url) {
+                val fbResp = runCatching {
+                    controlHttp.client.newCall(buildRequest(fallbackUrl, ControlPlaneHttp.USER_AGENT)).execute()
+                }.getOrNull()
+                if (fbResp != null) {
+                    val fbRaw = fbResp.use { it.body?.string().orEmpty() }
+                    val fbCode = fbResp.code
+                    val fbChallenged = fbCode == 406 || FastlyChallengeSolver.isChallengePage(fbRaw)
+                    if (!fbChallenged) {
+                        return parseApiResponse(fbCode, fbRaw)
+                    }
+                }
+            }
+
+            if (attempt < MAX_CHALLENGE_ATTEMPTS) {
+                store.appendLog(
+                    LogLevel.INFO,
+                    "AUTH",
+                    "Solving Mozilla Fastly verification challenge (attempt $attempt)…"
+                )
+                try {
+                    fastlySolver.solveAndInstall(
+                        challengedBody = raw,
+                        challengedUrl = url,
+                        preferredUserAgent = ControlPlaneHttp.USER_AGENT
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (interactive: InteractiveVerificationRequiredException) {
+                    sawInteractiveError = interactive
+                    break
+                } catch (_: Exception) {
+                    // Fall through to Chromium WebView fetch bridge below
+                }
+            }
+        }
+
+        // Chromium WebView same-origin fetch() fallback: executes the exact request over
+        // Android System WebView's genuine BoringSSL TLS + V8 + CookieManager stack.
+        val webTargets = listOfNotNull(url, fallbackUrl).distinct()
+        for (target in webTargets) {
+            store.appendLog(
+                LogLevel.INFO,
+                "AUTH",
+                "Retrying request via Chromium WebView session…"
+            )
+            val wvRes = fastlySolver.executeViaWebViewFetch(
+                method = method,
+                url = target,
+                jsonBody = jsonBody,
+                headers = buildHeadersMap(target)
+            )
+            if (wvRes != null && wvRes.statusCode > 0) {
+                val wvChallenged = wvRes.statusCode == 406 || FastlyChallengeSolver.isChallengePage(wvRes.body)
+                if (!wvChallenged) {
+                    return parseApiResponse(wvRes.statusCode, wvRes.body)
+                }
+            }
+        }
+
+        if (sawInteractiveError != null) {
+            throw sawInteractiveError
+        }
+        if (lastCode == 406 || FastlyChallengeSolver.isChallengePage(lastRaw)) {
+            throw InteractiveVerificationRequiredException(
+                challengeUrl = "https://accounts.firefox.com/",
+                message = "Mozilla bot protection requested interactive verification"
+            )
+        }
+        throw FxAApiException("HTTP $lastCode from Mozilla Accounts", lastCode, 0)
+    }
+
+    private fun parseTokens(obj: JsonObject): OAuthTokens = OAuthTokens(
+        accessToken = obj.str("access_token"),
+        refreshToken = obj.str("refresh_token"),
+        expiresInSec = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 0L
+    )
+
+    private fun JsonObject.str(key: String): String =
+        this[key]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty()
+}

@@ -1,0 +1,158 @@
+# Foxify Android — تاریخچه تغییرات (Changelog)
+
+## [1.0.0] (`com.foxify.vpn`, build 3) — 2026-12-06
+
+### رفع کامل خطای `Mozilla bot protection requested interactive verification` روی اینترنت همراه ایران
+- **اصلاح ترتیب `User-Agent` و افزودن Fetch Metadata در حلگر Fastly (`FastlyChallengeSolver.kt`, `FirefoxAccountsClient.kt`, `GuardianClient.kt`):**
+  - رفع مشکل ارسال `Mozilla/5.0 ... Firefox/...` بدون هدرهای `Sec-Fetch-*` و `client_data: "{}"` که باعث ارتقای خودکار چالش Fastly به `"ty": "captcha"` روی IPهای موبایل ایران می‌شد؛ اکنون حلگر ابتدا از `User-Agent` رسمی `MozillaVPN/2.24.0` همراه با `client_data` معتبر استفاده می‌کند.
+  - حذف تغییر نام `User-Agent` مرورگر از `WebView` مخفی Fastly (حفظ `User-Agent` واقعی Chromium جهت تطابق ۱۰۰٪ بین اثرانگشت TLS/JA4 و V8).
+- **افزودن لایه `Chromium WebView fetch()` هم‌مبدأ (`executeViaWebViewFetch`):**
+  - در صورت مسدود شدن درخواست‌های OkHttp روی IPهای موبایل به‌دلیل اثرانگشت TLS، درخواست‌های `OAuth /v1/token` و `Guardian /api/v1/fpn/*` مستقیماً از داخل شبکه Chromium `WebView` و با کوکی‌های `CookieManager` اجرا می‌شوند.
+- **پنجره تأیید امنیتی تعاملی درون‌برنامه‌ای (`InteractiveVerificationDialog`, `FoxifyVpnService.kt`, `HomeScreen.kt`, `MainActivity.kt`):**
+  - در صورتی که Fastly بر روی IP اپراتور صراحتاً کپچای تعاملی درخواست کند، پنجره «تأیید امنیتی موزیلا» به‌صورت خودکار (و همچنین با دکمه «تأیید» روی بنر خطا) باز می‌شود، کوکی‌های تاییدشده به `SimpleCookieJar` منتقل شده و اتصال VPN به‌طور خودکار از سر گرفته می‌شود.
+- **حفظ نسخه و آپدیت مستقیم (`app/build.gradle.kts`):**
+  - حفظ `versionName = "1.0.0"` و ارتقای `versionCode = 3` با همان کلید امضای دائمی (`df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`).
+
+---
+
+## [1.0.0] (`com.foxify.vpn`) — 2026-12-06
+
+### رفع کامل خطای `HTTP 406` (محافظت ضد ربات Fastly موزیلا) و افزودن ورود با مرورگر
+- **حل خودکار چالش ضد ربات Fastly (`FastlyChallengeSolver.kt`):**
+  - تشخیص پاسخ‌های `HTTP 406` و صفحات چالش `/_fs-ch-*` در تمامی مسیرهای احراز هویت موزیلا (`oauth.accounts.firefox.com`، `api.accounts.firefox.com`، `accounts.firefox.com`) و سرویس Guardian (`vpn.mozilla.org`).
+  - پیاده‌سازی حلگر کامل PoW (`SHA-256` 2-کاراکتری)، `PAT`، و `clientmetrics` همراه با ارسال تا ۸ دور `fst-post-back`، نصب کوکی‌های مجوز روی دامنه اصلی `firefox.com` و ساب‌دامین‌های هدف، و همگام‌سازی دوطرفه با `CookieManager` اندروید.
+  - افزودن پشتیبان خودکار `WebView` مخفی (Chromium TLS/V8) برای IPهای موبایل که چالش آن‌ها نیازمند اثرانگشت واقعی مرورگر باشد.
+- **ثبات IP نشست و مدیریت کوکی در شبکه LTE دوپروتکلی (`ControlPlaneHttp.kt`):**
+  - افزودن `SimpleCookieJar` و `PinnedSessionDns` (اولویت IPv4 پیش از IPv6 با کش ۶۰ ثانیه‌ای) جهت جلوگیری از تغییر تصادفی IP خروجی بین حل چالش Fastly و ارسال درخواست‌های OAuth/Guardian روی شبکه‌های موبایل ایران.
+  - تنظیم پویا و دقیق `User-Agent` مطابق نسخه اندروید دستگاه (`Build.VERSION.RELEASE`) به همراه هدرهای رسمی مرورگر Firefox Mobile.
+- **یکپارچه‌سازی حل چالش در تمدید توکن و Guardian (`FirefoxAccountsClient.kt`, `GuardianClient.kt`):**
+  - حل خودکار `HTTP 406` هنگام تمدید `refresh_token` روی `/v1/token` (دقیقاً عامل خطای گزارش‌شده هنگام زدن دکمه Connect)، تولید امضای تازه `Hawk` در هر تلاش مجدد، و افزودن حل چالش ۵-مرحله‌ای برای `vpn.mozilla.org/api/v1/fpn/*`.
+- **افزودن ورود با مرورگر درون‌برنامه‌ای (`AccountSignInSheet.kt`, `MainViewModel.kt`, `proguard-rules.pro`):**
+  - افزودن دکمه **«ورود با مرورگر (پیشنهادی)»** با `WebView` اختصاصی و پل کامل `WebChannel` (`fxaccounts:fxa_status`، `fxaccounts:can_link_account`، `fxaccounts:login` / `oauth_login`) در کنار فرم ایمیل و رمز عبور، همراه با حفظ متد `@JavascriptInterface` در قوانین `R8/ProGuard`.
+- **نسخه و امضای سازگار با آپدیت مستقیم (`app/build.gradle.kts`):**
+  - تنظیم `versionName = "1.0.0"` و `versionCode = 2` (با حفظ `applicationId = "com.foxify.vpn"` و همان کلید امضای دائمی `df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`).
+
+---
+
+## [1] (`com.foxify.vpn`) — 2026-12-05
+
+### تغییر شناسه برنامه، آیکون جدید، وضعیت اعلان پویا و پاورقی تنظیمات
+- **تغییر شناسه برنامه و نسخه (`app/build.gradle.kts`, `FoxifyVpnService.kt`, `SingBoxConfigBuilder.kt`):**
+  - تغییر `applicationId` به `com.foxify.vpn` و تنظیم نسخه روی `versionName = "1"` (`versionCode = 1`).
+- **بروزرسانی آیکون برنامه (`mipmap-*`, `ic_launcher_foreground_fox.png`, `foxify_brand_icon.png`):**
+  - جایگزینی آیکون پیش‌فرض با تصویر جدید ارسال‌شده (`Foxify_icon-2.png`) در تمام چگالی‌ها، آیکون گرد و Adaptive Icon.
+- **آیکون پویا برای اعلان سرویس VPN در نوار وضعیت (`FoxifyVpnService.kt`, `ic_vpn_notification.xml`, `ic_vpn_notification_connected.xml`):**
+  - در حالت در حال اتصال / پیش از اتصال، آیکون نوار وضعیت به‌صورت **سپر خالی** (`ic_vpn_notification`) نمایش داده می‌شود.
+  - پس از برقراری کامل اتصال (`CONNECTED`)، آیکون نوار وضعیت به **سپر با تیک** (`ic_vpn_notification_connected`) تغییر می‌یابد.
+- **اصلاحات تب تنظیمات (`SettingsScreen.kt`, `MainActivity.kt`):**
+  - حذف دکمه `Check` از کارت حساب کاربری در تنظیمات.
+  - افزودن پاورقی در پایین‌ترین بخش تب تنظیمات شامل نام برنامه **Foxify** همراه با بدج **BETA** در کنار آن و متن **`Made By PICXY Team`** در زیر آن.
+
+---
+
+## [1.0.7-beta] — 2026-12-04
+
+### هم‌ردیف‌سازی دکمه‌های صفحه سرورها و حذف تکرار در اعلان VPN
+- **انتقال دکمه‌های `Ping` و `Refresh` به ردیف مرتب‌سازی (`ServersScreen.kt`):**
+  - حذف دکمه‌ها از کنار عنوان `Servers` و قرارگیری یکپارچه هر سه دکمه (`Sort`، `Ping`، `Refresh`) در یک سطر با عرض متوازن زیر نوار جست‌وجو.
+- **حذف تکرار نام کشور در اعلان سرویس VPN (`FoxifyVpnService.kt`):**
+  - در صورت برابر بودن نام شهر و کشور (مانند `Netherlands`)، متن اعلان به‌جای `Connected · Netherlands · Netherlands` به‌شکل یکتا (`Connected · Netherlands`) نمایش داده می‌شود.
+
+---
+
+## [1.0.6-beta] — 2026-12-04
+
+### اصلاحات رابط کاربری و بهبود لاگ‌گیری
+- **حذف لوگو و عنوان از صفحه اتصال (`HomeScreen.kt`):**
+  - حذف ردیف سرصفحه (آیکون و نام «Foxify») از تب اتصال برای چیدمان خلوت‌تر.
+- **بزرگ‌تر شدن دکمه‌ها و یک‌دکمه‌ای شدن مرتب‌سازی در صفحه سرورها (`ServersScreen.kt`):**
+  - افزایش ابعاد دکمه‌های `Ping` و `Refresh` (`14sp`، آیکون `17dp`، حاشیه داخلی `14dp x 9dp`).
+  - ادغام دو دکمه مرتب‌سازی (`Ping` و `Name`) در **یک دکمه واحد** که با هر کلیک بین مرتب‌سازی بر اساس پینگ و نام جابه‌جا می‌شود.
+- **سفید شدن متن کارت بزرگ بخش آمار (`FoxifyTheme.kt`, `StatsActivityScreen.kt`):**
+  - تعریف صریح `headlineLarge` با رنگ سفید (`FoxifyColors.TextPrimary`) در تم برنامه و اعمال آن روی مقدار ترافیک کارت بزرگ در `StatsActivityScreen.kt` (رفع سیاه دیده شدن متن روی پس‌زمینه تیره).
+- **بسته بودن تمام منوهای تنظیمات به‌صورت پیش‌فرض (`SettingsScreen.kt`):**
+  - تنظیم `initiallyExpanded = false` برای تمام گروه‌های تنظیمات.
+- **رفع برچسب اشتباه `[ERROR]` برای لاگ‌های `DEBUG ... NOERROR` (`FoxifyVpnService.kt`):**
+  - جلوگیری از تطابق زیررشته `"ERROR"` درون کلمه `"NOERROR"` در خطوط `DEBUG`.
+
+---
+
+## [1.0.5-beta] — 2026-12-04
+
+### رفع کامل خطای `lookup <edge>: empty result` در هسته و افزودن پیش‌رزولوشن DoH
+- **پیش‌رزولوشن سرور لبه پیش از راه‌اندازی TUN (`ControlPlaneHttp.kt`, `SingBoxConfigBuilder.kt`, `FoxifyVpnService.kt`):**
+  - پیش از باز شدن اینترفیس TUN، نشانی سرور لبه (مانند `vie63.m1.fastly-masque.net`) از طریق رزولور سیستم و با پشتیبان DoH تمیز (`https://1.1.1.1/dns-query` و `https://8.8.8.8/resolve` با فیلتر IPهای مسموم/خصوصی در `DnsWireFallback.isValidPublicAddress`) به IP واقعی تبدیل و از طریق سرور داخلی `"type": "hosts"` (`edge-hosts`) به `proxy-out` تزریق می‌شود تا هسته هرگز با `lookup ...: empty result` متوقف نشود.
+- **اصلاح ریشه‌ای `local-dns` در اندروید (`FoxifyPlatformInterface.kt`, `DnsWireFallback.kt`):**
+  - استفاده از `DnsResolver.FLAG_NO_CACHE_LOOKUP` برای جلوگیری از خواندن پاسخ‌های خالی کش‌شده در `netd`.
+  - در صورت بازگشت هر کد خطای غیردرست (`rcode != 0`) یا پاسخ خالی برای رکوردهای آدرس (`extractAnswerCount(answer) == 0`)، زنجیره بازگشت خودکار شامل شبکه فیزیکی، `InetAddress.getAllByName` (با فیلتر IP معتبر) و DoH روی سوکت‌های محافظت‌شده اجرا می‌شود.
+- **حفظ امضای ثابت دائمی:**
+  - ساخته و امضاشده با همان کلید ثابت دائمی `v1.0.4-beta` (SHA-256: `df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`) — نصب مستقیم بدون نیاز به حذف نسخه `v1.0.4-beta`.
+
+---
+
+## [1.0.4-beta] — 2026-12-04
+
+### بازیابی خودکار با TLS Fragmentation، رفع باگ استریم لاگ هسته و تثبیت دائمی امضای برنامه
+- **بازیابی خودکار خطای `ConnectionResetException` / DPI (`FoxifyVpnService.kt`):**
+  - در صورت شکست پروب اولیه با خطاهای ریست/TLS (`Connection reset`, `EOF`, `SSL`, `handshake`) و غیرفعال بودن `tlsFragmentEnabled`، تونل به‌صورت خودکار با فعال‌سازی تکه-تکه‌سازی ClientHello (`TLS Fragment`) بازآزمایی و در صورت موفقیت در تنظیمات ذخیره می‌شود.
+- **رفع علت عدم نمایش لاگ‌های `[CORE]` در حین برقراری اتصال (`FoxifyVpnService.kt`):**
+  - اتصال `CommandClient` (`CommandLog` + `CommandStatus`) به بلافاصله پس از `startOrReloadService()` منتقل شد (زیرا `GetDefaultLogLevel` در `sing-box` هنگام `s.instance == nil` خطا می‌داد و استریم لاگ را می‌بست).
+  - پردازش لاگ‌ها اکنون مستقیماً بر اساس `entry.level` (`<=2 ERROR`, `3 WARN`, `4 INFO`) همراه با حذف کدهای رنگی ANSI انجام می‌شود.
+- **تثبیت دائمی کلید امضای انتشار:**
+  - ایجاد و نگهداری کلید امضای ثابت در `/home/user/.android/foxify-release.p12` (SHA-256: `df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`) تا تمامی بیلدهای آتی بدون تغییر امضا و بدون نیاز به حذف نسخه قبلی قابل نصب باشند.
+
+---
+
+## [1.0.3-beta] — 2026-12-04
+
+### رفع ریشه‌ای خطای اتصال فوری (`Tunnel handshake verification did not succeed`) و بهبود تشخیص خطا
+- **یکپارچه‌سازی انتخاب اینترفیس فیزیکی و جلوگیری از `BindToInterface` (`SO_BINDTODEVICE` / `EPERM`):**
+  - بازنویسی `ControlPlaneHttp.findPhysicalNetworkForMetadata()` برای جلوگیری از بازگشت شبکه VPN در حالت فعال بودن VPN کمکی.
+  - هم‌راستاسازی کامل `FoxifyPlatformInterface.getInterfaces()` و `startDefaultInterfaceMonitor()` با الزام `NET_CAPABILITY_INTERNET` و `NET_CAPABILITY_NOT_VPN` و رتبه‌بندی قطعی شبکه‌های فعال/معتبر تا اینترفیس پیش‌فرض در `sing-box` همواره با `InterfaceFinder` منطبق بماند و تماس `SO_BINDTODEVICE` (`EPERM`) رخ ندهد.
+- **افزودن پشتیبان DNS سیمی (`DnsWireFallback.kt`) برای `local-dns`:**
+  - رفع شکست فوری `DnsResolver.rawQuery(null, ...)` در هنگام برقراری TUN یا اختلال Private DNS / اپراتور (`SERVFAIL`/`REFUSED`) با بازآزمون روی شبکه فیزیکی و سنتز بسته پاسخ استاندارد DNS از طریق `InetAddress.getAllByName()`.
+- **پایداری پشته Go در اندروید و ثبت کامل لاگ‌های هسته در حین اتصال:**
+  - فعال‌سازی `fixAndroidStack = true` و `logMaxLines = 200` در `FoxifyApplication.kt` (`Libbox.setup`).
+  - اتصال زودهنگام `CommandClient` (`CommandLog` + `CommandStatus`) پیش از `startOrReloadService()` در `FoxifyVpnService.kt` و نمایش دقیق علت خطاهای پروب در `ExitIpVerifier.kt`.
+
+---
+
+## [1.0.2-beta] — 2026-12-04
+
+### رفع خطای برقراری اتصال VPN و اصلاحات نهایی رابط کاربری
+- **رفع مشکل عدم برقراری اتصال VPN در اندروید ۱۱ و بالاتر (`FoxifyPlatformInterface.kt`):**
+  - جایگزینی متدهای مسدودشده توسط SELinux در `java.net.NetworkInterface.getNetworkInterfaces()` با سنتز مستقیم اینترفیس‌های شبکه از طریق `ConnectivityManager.allNetworks`، `LinkProperties` و `NetworkCapabilities`.
+  - پیاده‌سازی نگاشت کامل `Libbox.InterfaceType*`، آدرس‌های CIDR، سرورهای DNS، دروازه پیش‌فرض (Gateway)، وضعیت Metered و تخصیص پایدار `index > 0` بین `getInterfaces()` و `startDefaultInterfaceMonitor()`.
+- **اصلاح چیدمان و بزرگ‌نمایی دکمه اتصال صفحه اصلی:**
+  - وسط‌چین شدن عمودی محتوای `HomeScreen.kt`.
+  - افزایش ابعاد دکمه گردابی پاور در `ParticleVortexButton.kt` به `300dp` (هسته `204dp`، آیکون `56dp` و برچسب `16sp`).
+- **بهبود نوار ناوبری شناور پایینی (`FoxifyComponents.kt`):**
+  - حفظ پس‌زمینه شیشه‌ای/مات (`alpha = 0.96f`) در تمام تب‌ها به‌ویژه در صفحه تنظیمات و حذف کادر/حاشیه ضخیم بیرونی از `FoxifyFloatingBottomNav`.
+- **پاک‌سازی کارت حساب و بخش پروتکل (`SettingsScreen.kt`):**
+  - حذف برچسب‌های `Keystore`، `Pass active` / `unavailable` و نشان `Check` از کارت حساب کاربری و بخش پروتکل.
+
+---
+
+## [1.0.1-beta] — 2026-12-04
+
+### بازنگری رابط کاربری و رفع خطای شبکه در دستگاه‌های فیزیکی اندروید
+- **رفع کامل خطای `Binding socket to network <id> failed: EPERM (Operation not permitted)`:**
+  - حذف کامل فراخوانی‌های `Network.bindSocket()`، `network.socketFactory` و `network.getAllByName()` از `ControlPlaneHttp` و `FoxifyPlatformInterface`.
+  - استفاده از مسیریابی استاندارد سیستم در زمان خاموش بودن تونل (سازگار با VPNهای کمکی، دو سیم‌کارت و سیاست‌های OEM) و اتکا به `VpnService.protect(socket)` + `addDisallowedApplication("app.foxify.vpn")` در زمان روشن بودن تونل Foxify.
+- **آیکون اختصاصی برنامه (`Foxify_icon.png`):**
+  - تولید آیکون‌های استاندارد `mipmap-{mdpi..xxxhdpi}` (`ic_launcher.png` و `ic_launcher_round.png`)، آیکون تطبیقی اندروید ۸ تا ۱۵ (`Adaptive Icon` بدون برش در ناحیه امن) و لوگوی هدر.
+- **ادغام پک اورجینال Tabler Icons (`@tabler/icons` v3.28.1):**
+  - جایگزینی تمامی آیکون‌های دست‌ساز و کاراکترهای یونیکد با مسیرهای برداری رسمی `24x24` پک Tabler Icons به همراه فایل مجوز `assets/notices/TABLER-LICENSE.txt`.
+- **ساده‌سازی و پالایش رابط کاربری و متون:**
+  - حذف کپسول وضعیت اتصال و دکمه تغییر زبان از هدر صفحه اصلی (تغییر زبان منحصراً از بخش تنظیمات انجام می‌شود).
+  - حذف متن راهنمای زیر دکمه پاور و حذف کامل کارت IP خروجی عمومی از صفحه اصلی.
+  - بازنویسی تمامی توضیحات در هر دو زبان فارسی و انگلیسی به صورت بسیار کوتاه، مختصر و بدون نقطه پایانی (همراه با تست واحد خودکار).
+
+---
+
+## [1.0.0-beta] — 2026-12-04
+
+### انتشار اولیه بومی اندروید (Initial Native Android Release)
+- رابط کاربری ۱۰۰٪ بومی با Kotlin + Jetpack Compose، تم تاریک اختصاصی و پشتیبانی کامل دو زبانه فارسی (RTL) و انگلیسی (LTR).
+- احراز هویت واقعی حساب موزیلا (`PBKDF2` + `HKDF` + `Hawk` + `2FA` ایمیل/TOTP) و دریافت توکن کوتاه‌مدت HTTP/2 CONNECT از سرویس Guardian با ذخیره‌سازی امن در `AndroidKeystore`.
+- موتور شبکه کامپایل‌شده `sing-box 1.15.0-foxify` (`libbox.aar`) برای معماری‌های `arm64-v8a`، `armeabi-v7a` و `x86_64`.
