@@ -4,11 +4,13 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -61,8 +63,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import app.foxify.vpn.network.ControlPlaneHttp
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import app.foxify.vpn.network.FirefoxAccountsClient
+import app.foxify.vpn.network.FxACrypto
 import app.foxify.vpn.ui.AuthSheetStep
 import app.foxify.vpn.ui.AuthUiState
 import app.foxify.vpn.ui.components.TablerIcon
@@ -90,7 +94,6 @@ private const val WEBCHANNEL_HOOK_JS = """
     var msg = (detail && detail.message) || {};
     var cmd = msg.command || '';
     var msgId = msg.messageId || '';
-    var data = msg.data || {};
     try {
       if (window.FoxifyBridge) {
         window.FoxifyBridge.onWebChannelMessage(JSON.stringify(detail));
@@ -99,8 +102,8 @@ private const val WEBCHANNEL_HOOK_JS = """
     if (cmd === 'fxaccounts:fxa_status') {
       sendToContent(id, cmd, msgId, {
         signedInUser: null,
-        clientAsyncCapabilities: { choose_what_to_sync: true, multiService: false },
-        capabilities: { engines: [], pairing: false, multiService: false }
+        clientAsyncCapabilities: { choose_what_to_sync: true, multiService: true },
+        capabilities: { engines: [], pairing: false, multiService: true }
       });
     } else if (cmd === 'fxaccounts:can_link_account') {
       sendToContent(id, cmd, msgId, { ok: true });
@@ -111,14 +114,71 @@ private const val WEBCHANNEL_HOOK_JS = """
 })();
 """
 
+private const val AUTO_CLICK_GOOGLE_JS = """
+(function() {
+  if (window.__foxifyGoogleClicked) return;
+  if (!/accounts\.firefox\.com$/i.test(window.location.hostname || '')) return;
+  function findGoogleButton() {
+    var direct = document.querySelector(
+      'button[data-provider="google"], button[name="provider"][value="google"], form[action*="third_party_auth"] button[type="submit"], form[action*="google"] button'
+    );
+    if (direct) return direct;
+    var btns = document.querySelectorAll('button, a[role="button"]');
+    for (var i = 0; i < btns.length; i++) {
+      var txt = (btns[i].innerText || btns[i].textContent || '').trim().toLowerCase();
+      if (txt.indexOf('continue with google') !== -1 || txt.indexOf('sign in with google') !== -1) {
+        return btns[i];
+      }
+    }
+    return null;
+  }
+  function tryClick() {
+    if (window.__foxifyGoogleClicked) return true;
+    var btn = findGoogleButton();
+    if (btn && !btn.disabled) {
+      window.__foxifyGoogleClicked = true;
+      btn.click();
+      return true;
+    }
+    return false;
+  }
+  if (tryClick()) return;
+  var observer = new MutationObserver(function() {
+    if (tryClick()) {
+      observer.disconnect();
+    }
+  });
+  if (document.documentElement) {
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  setTimeout(function() { observer.disconnect(); }, 10000);
+})();
+"""
+
+private fun cleanChromeMobileUserAgent(defaultUa: String): String =
+    defaultUa
+        .replace("; wv)", ")")
+        .replace("; wv;", ";")
+        .replace(Regex("""\bVersion/\d+(?:\.\d+)*\s*"""), "")
+        .replace(Regex("""\s{2,}"""), " ")
+        .trim()
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountSignInSheet(
     authUi: AuthUiState,
     strings: FoxifyStrings,
     onDismiss: () -> Unit,
+    onOpenGmailSignIn: () -> Unit,
     onOpenBrowserSignIn: () -> Unit,
     onBackToCredentials: () -> Unit,
+    onSubmitBrowserOAuthCode: (
+        code: String,
+        returnedState: String,
+        expectedState: String,
+        codeVerifier: String,
+        emailHint: String
+    ) -> Unit,
     onSubmitBrowserSession: (sessionToken: String, emailHint: String) -> Unit,
     onSubmitCredentials: (email: String, password: String) -> Unit,
     onSubmitCode: (code: String) -> Unit,
@@ -129,9 +189,11 @@ fun AccountSignInSheet(
     if (authUi.step == AuthSheetStep.BROWSER_WEBVIEW) {
         BrowserSignInDialog(
             busy = authUi.busy,
+            autoGoogle = authUi.autoGoogleMode,
             strings = strings,
             onBack = onBackToCredentials,
             onDismiss = onDismiss,
+            onOAuthCodeCaptured = onSubmitBrowserOAuthCode,
             onSessionCaptured = onSubmitBrowserSession
         )
         return
@@ -169,13 +231,36 @@ fun AccountSignInSheet(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Button(
-                        onClick = onOpenBrowserSignIn,
+                        onClick = onOpenGmailSignIn,
                         enabled = !authUi.busy,
                         colors = ButtonDefaults.buttonColors(containerColor = FoxifyColors.Accent),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(46.dp)
+                    ) {
+                        TablerIcon(
+                            icon = TablerIcons.BrandGoogle,
+                            tint = FoxifyColors.TextPrimary,
+                            size = 18.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = strings.continueWithGmailBtn,
+                            color = FoxifyColors.TextPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = onOpenBrowserSignIn,
+                        enabled = !authUi.busy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
                     ) {
                         TablerIcon(
                             icon = TablerIcons.World,
@@ -186,7 +271,7 @@ fun AccountSignInSheet(
                         Text(
                             text = strings.browserSignInBtn,
                             color = FoxifyColors.TextPrimary,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     }
 
@@ -360,14 +445,24 @@ fun AccountSignInSheet(
 @Composable
 private fun BrowserSignInDialog(
     busy: Boolean,
+    autoGoogle: Boolean,
     strings: FoxifyStrings,
     onBack: () -> Unit,
     onDismiss: () -> Unit,
+    onOAuthCodeCaptured: (
+        code: String,
+        returnedState: String,
+        expectedState: String,
+        codeVerifier: String,
+        emailHint: String
+    ) -> Unit,
     onSessionCaptured: (sessionToken: String, emailHint: String) -> Unit
 ) {
     var progress by remember { mutableIntStateOf(15) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    val tokenCaptured = remember { AtomicBoolean(false) }
+    val pkce = remember { FxACrypto.generatePkcePair() }
+    val authUrl = remember(pkce) { FirefoxAccountsClient.buildBrowserAuthUrl(pkce) }
+    val authCaptured = remember { AtomicBoolean(false) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     DisposableEffect(Unit) {
@@ -406,7 +501,7 @@ private fun BrowserSignInDialog(
                     )
                 }
                 Text(
-                    text = strings.browserSignInTitle,
+                    text = if (autoGoogle) strings.googleSignInTitle else strings.browserSignInTitle,
                     style = MaterialTheme.typography.titleMedium.copy(
                         color = FoxifyColors.TextPrimary,
                         fontWeight = FontWeight.SemiBold
@@ -437,6 +532,10 @@ private fun BrowserSignInDialog(
                     factory = { ctx ->
                         val cookieManager = CookieManager.getInstance()
                         cookieManager.setAcceptCookie(true)
+                        val chromeUa = runCatching {
+                            cleanChromeMobileUserAgent(WebSettings.getDefaultUserAgent(ctx))
+                        }.getOrNull()
+
                         WebView(ctx).apply {
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -444,7 +543,19 @@ private fun BrowserSignInDialog(
                             )
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
-                            settings.userAgentString = ControlPlaneHttp.BROWSER_USER_AGENT
+                            settings.setSupportMultipleWindows(true)
+                            settings.javaScriptCanOpenWindowsAutomatically = true
+                            if (!chromeUa.isNullOrBlank()) {
+                                settings.userAgentString = chromeUa
+                            }
+                            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                                runCatching {
+                                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(
+                                        settings,
+                                        emptySet()
+                                    )
+                                }
+                            }
                             cookieManager.setAcceptThirdPartyCookies(this, true)
 
                             addJavascriptInterface(
@@ -456,11 +567,27 @@ private fun BrowserSignInDialog(
                                             val message = detail.optJSONObject("message") ?: return
                                             val cmd = message.optString("command", "")
                                             val data = message.optJSONObject("data") ?: return
-                                            if (cmd == "fxaccounts:login" || cmd == "fxaccounts:oauth_login") {
+                                            if (cmd == "fxaccounts:oauth_login") {
+                                                val code = data.optString("code", "").trim()
+                                                val state = data.optString("state", "").trim()
+                                                val emailHint = data.optString("email", "").trim()
+                                                if (code.isNotEmpty() && authCaptured.compareAndSet(false, true)) {
+                                                    runCatching { cookieManager.flush() }
+                                                    mainHandler.post {
+                                                        onOAuthCodeCaptured(
+                                                            code,
+                                                            state,
+                                                            pkce.state,
+                                                            pkce.verifier,
+                                                            emailHint
+                                                        )
+                                                    }
+                                                }
+                                            } else if (cmd == "fxaccounts:login") {
                                                 val sessionToken = data.optString("sessionToken", "").trim()
                                                 val emailHint = data.optString("email", "").trim()
                                                 if (sessionToken.length == 64 &&
-                                                    tokenCaptured.compareAndSet(false, true)
+                                                    authCaptured.compareAndSet(false, true)
                                                 ) {
                                                     runCatching { cookieManager.flush() }
                                                     mainHandler.post {
@@ -474,9 +601,37 @@ private fun BrowserSignInDialog(
                                 "FoxifyBridge"
                             )
 
+                            val mainWebView = this
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     progress = newProgress
+                                }
+
+                                override fun onCreateWindow(
+                                    view: WebView?,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: Message?
+                                ): Boolean {
+                                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                    val popup = WebView(ctx).apply {
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(
+                                                v: WebView?,
+                                                req: WebResourceRequest?
+                                            ): Boolean {
+                                                val target = req?.url?.toString().orEmpty()
+                                                if (target.startsWith("https://") || target.startsWith("http://")) {
+                                                    mainWebView.loadUrl(target)
+                                                }
+                                                runCatching { destroy() }
+                                                return true
+                                            }
+                                        }
+                                    }
+                                    transport.webView = popup
+                                    resultMsg.sendToTarget()
+                                    return true
                                 }
                             }
 
@@ -487,6 +642,9 @@ private fun BrowserSignInDialog(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     view?.evaluateJavascript(WEBCHANNEL_HOOK_JS, null)
+                                    if (autoGoogle && url?.contains("accounts.firefox.com") == true) {
+                                        view?.evaluateJavascript(AUTO_CLICK_GOOGLE_JS, null)
+                                    }
                                     runCatching { cookieManager.flush() }
                                 }
 
@@ -494,12 +652,28 @@ private fun BrowserSignInDialog(
                                     view: WebView?,
                                     request: WebResourceRequest?
                                 ): Boolean {
-                                    val scheme = request?.url?.scheme?.lowercase() ?: ""
-                                    return scheme != "https" && scheme != "http"
+                                    val uri = request?.url ?: return false
+                                    val scheme = uri.scheme?.lowercase() ?: ""
+                                    if (scheme != "https" && scheme != "http") {
+                                        return true
+                                    }
+                                    val urlStr = uri.toString()
+                                    if (urlStr.startsWith("https://accounts.firefox.com/oauth/success/")) {
+                                        val code = uri.getQueryParameter("code").orEmpty().trim()
+                                        val state = uri.getQueryParameter("state").orEmpty().trim()
+                                        if (code.isNotEmpty() && authCaptured.compareAndSet(false, true)) {
+                                            runCatching { cookieManager.flush() }
+                                            mainHandler.post {
+                                                onOAuthCodeCaptured(code, state, pkce.state, pkce.verifier, "")
+                                            }
+                                            return true
+                                        }
+                                    }
+                                    return false
                                 }
                             }
 
-                            loadUrl(FirefoxAccountsClient.BROWSER_LOGIN_URL)
+                            loadUrl(authUrl)
                             webViewRef = this
                         }
                     }
@@ -535,6 +709,7 @@ private fun BrowserSignInDialog(
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun InteractiveVerificationDialog(
     url: String?,
@@ -662,19 +837,32 @@ fun InteractiveVerificationDialog(
                                 }
 
                                 override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                                    val viewRef = view ?: return
                                     runCatching { cookieManager.flush() }
-                                    val title = view?.title.orEmpty()
-                                    val stillChallenge = pageUrl?.contains("_fs-ch-") == true ||
-                                        title.contains("Challenge", ignoreCase = true)
-                                    if (stillChallenge) {
-                                        sawChallenge = true
-                                    } else if (sawChallenge) {
-                                        val cookies = runCatching { cookieManager.getCookie(pageUrl) }
-                                            .getOrNull().orEmpty()
-                                        if (cookies.isNotBlank()) {
-                                            mainHandler.postDelayed({ finishSuccess() }, 400L)
-                                        }
-                                    }
+                                    mainHandler.postDelayed(
+                                        {
+                                            runCatching {
+                                                viewRef.evaluateJavascript(
+                                                    "(function(){ return (document.title || '') + '\\n' + (document.documentElement ? document.documentElement.innerHTML.slice(0,4096) : ''); })()"
+                                                ) { raw ->
+                                                    val clean = raw.orEmpty()
+                                                    val stillChallenge = pageUrl?.contains("_fs-ch-") == true ||
+                                                        clean.contains("Client Challenge", ignoreCase = true) ||
+                                                        clean.contains("_fs-ch-", ignoreCase = true)
+                                                    if (stillChallenge) {
+                                                        sawChallenge = true
+                                                    } else if (sawChallenge) {
+                                                        val cookies = runCatching { cookieManager.getCookie(pageUrl) }
+                                                            .getOrNull().orEmpty()
+                                                        if (cookies.isNotBlank()) {
+                                                            mainHandler.postDelayed({ finishSuccess() }, 450L)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        350L
+                                    )
                                 }
 
                                 override fun shouldOverrideUrlLoading(

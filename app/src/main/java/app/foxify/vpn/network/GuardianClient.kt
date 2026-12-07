@@ -12,6 +12,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -160,6 +161,27 @@ class GuardianClient(
         url: String,
         bearerToken: String
     ): Triple<Int, String, Map<String, String>> {
+        val host = url.toHttpUrl().host
+        val webHeaders = mapOf(
+            "Accept" to "application/json",
+            "Cache-Control" to "max-age=0",
+            "Authorization" to "Bearer $bearerToken"
+        )
+
+        if (fastlySolver.shouldPreferWebView(host)) {
+            val wvDirect = fastlySolver.executeViaWebViewFetch(
+                method = method,
+                url = url,
+                jsonBody = if (method == "POST") "" else null,
+                headers = webHeaders
+            )
+            if (wvDirect != null && wvDirect.statusCode > 0 &&
+                wvDirect.statusCode != 406 && !FastlyChallengeSolver.isChallengePage(wvDirect.body)
+            ) {
+                return Triple(wvDirect.statusCode, wvDirect.body, emptyMap())
+            }
+        }
+
         var attempt = 0
         var sawInteractiveError: InteractiveVerificationRequiredException? = null
         while (attempt < MAX_CHALLENGE_ATTEMPTS) {
@@ -184,11 +206,11 @@ class GuardianClient(
                 return Triple(code, raw, headerMap)
             }
 
-            if (attempt < MAX_CHALLENGE_ATTEMPTS) {
+            if (attempt == 1) {
                 store.appendLog(
                     LogLevel.INFO,
                     "GUARDIAN",
-                    "Solving Mozilla Fastly verification challenge (attempt $attempt)…"
+                    "Solving Mozilla Fastly verification challenge…"
                 )
                 try {
                     fastlySolver.solveAndInstall(
@@ -202,8 +224,11 @@ class GuardianClient(
                     sawInteractiveError = interactive
                     break
                 } catch (_: Exception) {
-                    // Fall through to Chromium WebView fetch bridge below
+                    // Immediately fall through to Chromium WebView fetch bridge below
+                    break
                 }
+            } else {
+                break
             }
         }
 
@@ -217,11 +242,7 @@ class GuardianClient(
             method = method,
             url = url,
             jsonBody = if (method == "POST") "" else null,
-            headers = mapOf(
-                "Accept" to "application/json",
-                "Cache-Control" to "max-age=0",
-                "Authorization" to "Bearer $bearerToken"
-            )
+            headers = webHeaders
         )
         if (wvRes != null && wvRes.statusCode > 0 &&
             wvRes.statusCode != 406 && !FastlyChallengeSolver.isChallengePage(wvRes.body)
@@ -233,7 +254,7 @@ class GuardianClient(
             throw sawInteractiveError
         }
         throw InteractiveVerificationRequiredException(
-            challengeUrl = "https://vpn.mozilla.org/",
+            challengeUrl = FastlyChallengeSolver.warmupUrlForHost(host),
             message = "Mozilla bot protection requested interactive verification"
         )
     }

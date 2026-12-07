@@ -8,6 +8,7 @@ import app.foxify.vpn.model.IpMode
 import app.foxify.vpn.model.ProxyCandidate
 import app.foxify.vpn.network.EdgeFallback
 import app.foxify.vpn.network.FastlyChallengeSolver
+import app.foxify.vpn.network.FirefoxAccountsClient
 import app.foxify.vpn.network.FxACrypto
 import app.foxify.vpn.network.GuardianHttpException
 import app.foxify.vpn.network.InteractiveVerificationRequiredException
@@ -362,12 +363,13 @@ class FoxifyUnitTests {
             TablerIcons.ExternalLink,
             TablerIcons.Lock,
             TablerIcons.Mail,
+            TablerIcons.BrandGoogle,
             TablerIcons.Key,
             TablerIcons.Check,
             TablerIcons.X,
             TablerIcons.AlertTriangle
         )
-        assertEquals(34, allIcons.size)
+        assertEquals(35, allIcons.size)
         for (icon in allIcons) {
             assertEquals(24f, icon.viewportWidth)
             assertEquals(24f, icon.viewportHeight)
@@ -539,5 +541,39 @@ class FoxifyUnitTests {
             "https://accounts.firefox.com/",
             app.foxify.vpn.vpn.VpnRuntimeBus.snapshot.value.verificationUrl
         )
+    }
+
+    @Test
+    fun browserOAuthUrl_andSameOriginWarmupUrls_avoidRedirectsAndEnableGoogleSignIn() {
+        assertEquals(
+            "https://vpn.mozilla.org/__version__",
+            FastlyChallengeSolver.warmupUrlForHost("vpn.mozilla.org")
+        )
+        assertEquals(
+            "https://oauth.accounts.firefox.com/",
+            FastlyChallengeSolver.warmupUrlForHost("oauth.accounts.firefox.com")
+        )
+        assertEquals(
+            "https://api.accounts.firefox.com/",
+            FastlyChallengeSolver.warmupUrlForHost("api.accounts.firefox.com")
+        )
+        assertEquals(
+            "https://profile.accounts.firefox.com/",
+            FastlyChallengeSolver.warmupUrlForHost("profile.accounts.firefox.com")
+        )
+        assertEquals(
+            "https://accounts.firefox.com/",
+            FastlyChallengeSolver.warmupUrlForHost("accounts.firefox.com")
+        )
+
+        val pkce = FxACrypto.generatePkcePair()
+        val authUrl = FirefoxAccountsClient.buildBrowserAuthUrl(pkce)
+        assertTrue(authUrl.startsWith("https://accounts.firefox.com/authorization?"))
+        assertTrue(authUrl.contains("client_id=5882386c6d801776"))
+        assertTrue(authUrl.contains("context=oauth_webchannel_v1"))
+        assertTrue(authUrl.contains("code_challenge_method=S256"))
+        assertTrue(authUrl.contains("state=${pkce.state}"))
+        assertTrue(authUrl.contains("apps%2Fvpn"))
+        assertFalse("service=sync hides Continue with Google", authUrl.contains("service=sync"))
     }
 }

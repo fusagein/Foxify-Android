@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -77,7 +78,7 @@ class MainActivity : ComponentActivity() {
             val verificationDialogUrl by vm.verificationDialogUrl.collectAsStateWithLifecycle()
 
             var activeTab by rememberSaveable { mutableStateOf(FoxifyTab.CONNECT) }
-            var autoOpenedForError by rememberSaveable { mutableStateOf(false) }
+            var autoVerifyCountForAttempt by rememberSaveable { mutableIntStateOf(0) }
             val context = LocalContext.current
 
             val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
             }
 
             fun requestConnectWithConsent() {
+                autoVerifyCountForAttempt = 0
                 if (account == null) {
                     vm.openSignInSheet()
                     return
@@ -116,13 +118,13 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(traffic.state, traffic.verificationUrl) {
-                if (traffic.state == VpnConnectionState.CONNECTING || traffic.state == VpnConnectionState.CONNECTED) {
-                    autoOpenedForError = false
+                if (traffic.state == VpnConnectionState.CONNECTED || traffic.state == VpnConnectionState.DISCONNECTED) {
+                    autoVerifyCountForAttempt = 0
                 } else if (traffic.state == VpnConnectionState.ERROR &&
                     !traffic.verificationUrl.isNullOrBlank() &&
-                    !autoOpenedForError
+                    autoVerifyCountForAttempt == 0
                 ) {
-                    autoOpenedForError = true
+                    autoVerifyCountForAttempt = 1
                     vm.openInteractiveVerification(traffic.verificationUrl!!)
                 }
             }
@@ -238,8 +240,12 @@ class MainActivity : ComponentActivity() {
                         authUi = authUi,
                         strings = strings,
                         onDismiss = { vm.dismissSignInSheet() },
+                        onOpenGmailSignIn = { vm.openGmailSignIn() },
                         onOpenBrowserSignIn = { vm.openBrowserSignIn() },
                         onBackToCredentials = { vm.backToCredentialsSignIn() },
+                        onSubmitBrowserOAuthCode = { code, state, expectedState, verifier, email ->
+                            vm.submitBrowserOAuthCode(code, state, expectedState, verifier, email)
+                        },
                         onSubmitBrowserSession = { token, email -> vm.submitBrowserSessionToken(token, email) },
                         onSubmitCredentials = { email, pw -> vm.submitCredentials(email, pw) },
                         onSubmitCode = { code -> vm.submitVerificationCode(code) },

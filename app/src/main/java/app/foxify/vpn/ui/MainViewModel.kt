@@ -34,6 +34,7 @@ enum class AuthSheetStep {
 data class AuthUiState(
     val step: AuthSheetStep = AuthSheetStep.HIDDEN,
     val busy: Boolean = false,
+    val autoGoogleMode: Boolean = false,
     val emailInput: String = "",
     val errorMessage: String? = null,
     val infoMessage: String? = null
@@ -125,13 +126,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "https://accounts.firefox.com/",
                 "https://api.accounts.firefox.com/",
                 "https://oauth.accounts.firefox.com/",
+                "https://profile.accounts.firefox.com/",
                 "https://vpn.mozilla.org/"
             )
         )
+        container.fastlySolver.markAllTrustedPreferWebView()
         container.store.appendLog(
             LogLevel.INFO,
             "AUTH",
-            "Completed interactive verification; retrying connection…"
+            "Completed interactive verification; retrying via WebView session…"
         )
         startVpnService()
     }
@@ -204,10 +207,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _authUi.value = AuthUiState(step = AuthSheetStep.CREDENTIALS)
     }
 
+    fun openGmailSignIn() {
+        _authUi.value = _authUi.value.copy(
+            step = AuthSheetStep.BROWSER_WEBVIEW,
+            busy = false,
+            autoGoogleMode = true,
+            errorMessage = null,
+            infoMessage = null
+        )
+    }
+
     fun openBrowserSignIn() {
         _authUi.value = _authUi.value.copy(
             step = AuthSheetStep.BROWSER_WEBVIEW,
             busy = false,
+            autoGoogleMode = false,
             errorMessage = null,
             infoMessage = null
         )
@@ -217,9 +231,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _authUi.value = _authUi.value.copy(
             step = AuthSheetStep.CREDENTIALS,
             busy = false,
+            autoGoogleMode = false,
             errorMessage = null,
             infoMessage = null
         )
+    }
+
+    fun submitBrowserOAuthCode(
+        code: String,
+        returnedState: String,
+        expectedState: String,
+        codeVerifier: String,
+        emailHint: String
+    ) {
+        if (_authUi.value.busy) return
+        viewModelScope.launch {
+            _authUi.value = _authUi.value.copy(
+                busy = true,
+                emailInput = emailHint.trim(),
+                errorMessage = null,
+                infoMessage = null
+            )
+            try {
+                val session = container.fxaClient.completeBrowserOAuthCode(
+                    code = code,
+                    returnedState = returnedState,
+                    expectedState = expectedState,
+                    codeVerifier = codeVerifier,
+                    hintEmail = emailHint
+                )
+                container.fastlySolver.markAllTrustedPreferWebView()
+                container.store.appendLog(
+                    LogLevel.SUCCESS,
+                    "AUTH",
+                    "Signed in via OAuth (${session.email})"
+                )
+                _authUi.value = AuthUiState(step = AuthSheetStep.HIDDEN)
+                refreshAccountStatus()
+            } catch (e: Exception) {
+                _authUi.value = _authUi.value.copy(
+                    step = AuthSheetStep.CREDENTIALS,
+                    busy = false,
+                    autoGoogleMode = false,
+                    errorMessage = (e.message ?: "Google / Mozilla sign-in failed").trimEnd('.')
+                )
+            }
+        }
     }
 
     fun submitBrowserSessionToken(sessionToken: String, emailHint: String) {
@@ -233,6 +290,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             try {
                 val session = container.fxaClient.completeBrowserLogin(sessionToken, emailHint)
+                container.fastlySolver.markAllTrustedPreferWebView()
                 container.store.appendLog(
                     LogLevel.SUCCESS,
                     "AUTH",
@@ -244,6 +302,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _authUi.value = _authUi.value.copy(
                     step = AuthSheetStep.CREDENTIALS,
                     busy = false,
+                    autoGoogleMode = false,
                     errorMessage = (e.message ?: "Mozilla browser sign-in failed").trimEnd('.')
                 )
             }

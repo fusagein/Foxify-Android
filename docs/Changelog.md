@@ -1,5 +1,20 @@
 # Foxify Android — تاریخچه تغییرات (Changelog)
 
+## [1.0.0] (`com.foxify.vpn`, build 5) — 2026-12-07
+
+### رفع ریشه‌ای حلقه خطای تأیید ضد ربات Fastly و افزودن «ادامه با جیمیل» (`Continue with Gmail`)
+- **رفع علت اصلی حلقه `InteractiveVerificationRequiredException` در `vpn.mozilla.org` (`FastlyChallengeSolver.kt`, `GuardianClient.kt`, `FirefoxAccountsClient.kt`, `MainActivity.kt`):**
+  - جایگزینی آدرس ریشه `https://vpn.mozilla.org/` (که با `HTTP 301` به `www.mozilla.org/products/vpn/` ریدایرکت می‌شد و باعث شکست CORS در `fetch()` هم‌مبدأ و خروج پنجره تأیید از مبدأ موزیلا می‌شد) با آدرس سبک و هم‌مبدأ `https://vpn.mozilla.org/__version__` (و `/` برای دامنه‌های `oauth` / `api` / `profile.accounts.firefox.com`).
+  - افزودن اولویت چسبنده `WebView` به‌ازای هر میزبان (`preferWebViewHosts`): به‌محض موفقیت درخواست در نشست Chromium یا اتمام پنجره تأیید تعاملی، درخواست‌های بعدی Guardian و OAuth مستقیماً از شبکه `WebView` اجرا می‌شوند تا `OkHttp` دوباره با `HTTP 406` حلقه ایجاد نکند.
+  - افزایش مهلت نشستن چالش جاوااسکریپتی Fastly (`14s` با بررسی `document.readyState === 'complete'` و `window.location.hostname`)، حل خودکار چالش اختصاصی مسیر `/api/v1/fpn/token` در همان `WebView` و محدودکردن باز شدن خودکار پنجره تأیید به حداکثر یک‌بار در هر تلاش اتصال.
+- **افزودن ورود با گوگل / جیمیل (`Continue with Gmail`) در جریان رسمی OAuth موزیلا (`AccountSignInSheet.kt`, `FirefoxAccountsClient.kt`, `MainViewModel.kt`, `TablerIcons.kt`, `FoxifyStrings.kt`):**
+  - مهاجرت مرورگر ورود از `fx_desktop_v3&service=sync` (که دکمه گوگل را در `accounts.firefox.com` مخفی می‌کرد) به جریان `oauth_webchannel_v1` (`client_id=5882386c6d801776` با PKCE `S256` بدون `service=sync`) همراه با پشتیبانی مستقیم از `fxaccounts:oauth_login` (`code`/`state`) و دریافت پروفایل کاربر.
+  - افزودن دکمه اختصاصی **«ادامه با جیمیل / Continue with Gmail»** (با آیکون `TablerIcons.BrandGoogle`) و فعال‌سازی خودکار ورود گوگل، همراه با `androidx.webkit` (`WebSettingsCompat.setRequestedWithHeaderOriginAllowList` برای حذف `X-Requested-With`)، پاک‌سازی `; wv` از `User-Agent` و پشتیبانی از پاپ‌آپ‌های `onCreateWindow` جهت جلوگیری از خطای `403 disallowed_useragent` گوگل.
+- **حفظ نسخه و آپدیت مستقیم (`app/build.gradle.kts`):**
+  - حفظ `versionName = "1.0.0"` و ارتقای `versionCode = 5` با همان کلید امضای دائمی (`df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`).
+
+---
+
 ## [1.0.0] (`com.foxify.vpn`, build 4) — 2026-12-07
 
 ### رفع قطعی وسط اتصال (`http2: client connection force closed via ClientConn.Close` / توقف DNS)

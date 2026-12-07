@@ -38,8 +38,10 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class FastlyChallengeException(message: String) : Exception(message)
 
@@ -67,6 +69,7 @@ class FastlyChallengeSolver(
     companion object {
         private const val SOLVE_TIMEOUT_SEC = 45L
         private const val MAX_POST_BACK_ROUNDS = 8
+        private const val WEBVIEW_PREF_TTL_MS = 30L * 60_000L
         private const val POW_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         private const val HTML_ACCEPT =
             "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
@@ -80,8 +83,22 @@ class FastlyChallengeSolver(
             "vpn.mozilla.org",
             "api.accounts.firefox.com",
             "oauth.accounts.firefox.com",
+            "profile.accounts.firefox.com",
             "accounts.firefox.com"
         )
+
+        /**
+         * Returns a lightweight, zero-redirect, same-origin endpoint on the given Mozilla host.
+         * Critical for `vpn.mozilla.org`, where `/` returns `301 -> www.mozilla.org/products/vpn/`
+         * (which would leave the origin and break same-origin `fetch()` with CORS errors).
+         */
+        fun warmupUrlForHost(host: String): String = when (host.trim().lowercase()) {
+            "vpn.mozilla.org" -> "https://vpn.mozilla.org/__version__"
+            "oauth.accounts.firefox.com" -> "https://oauth.accounts.firefox.com/"
+            "api.accounts.firefox.com" -> "https://api.accounts.firefox.com/"
+            "profile.accounts.firefox.com" -> "https://profile.accounts.firefox.com/"
+            else -> "https://accounts.firefox.com/"
+        }
 
         internal fun isChallengePage(text: String): Boolean =
             text.length in 1..2_000_000 &&
@@ -230,6 +247,31 @@ class FastlyChallengeSolver(
 
     private val solverMutex = Mutex()
     private val webViewMutex = Mutex()
+    private val preferWebViewHosts = ConcurrentHashMap<String, Long>()
+
+    fun markHostPreferWebView(host: String) {
+        val clean = host.trim().lowercase()
+        if (clean.isNotEmpty()) {
+            preferWebViewHosts[clean] = System.currentTimeMillis() + WEBVIEW_PREF_TTL_MS
+        }
+    }
+
+    fun markAllTrustedPreferWebView() {
+        val exp = System.currentTimeMillis() + WEBVIEW_PREF_TTL_MS
+        for (h in TRUSTED_HOSTS) {
+            preferWebViewHosts[h] = exp
+        }
+    }
+
+    fun shouldPreferWebView(host: String): Boolean {
+        val clean = host.trim().lowercase()
+        val exp = preferWebViewHosts[clean] ?: return false
+        if (System.currentTimeMillis() >= exp) {
+            preferWebViewHosts.remove(clean)
+            return false
+        }
+        return true
+    }
 
     suspend fun solveAndInstall(
         challengedBody: String? = null,
@@ -304,37 +346,32 @@ class FastlyChallengeSolver(
                     }
                 }
 
-                // 3. Native Chromium WebView warmup (with native Chromium UA so TLS + V8 match!)
+                // 3. Native Chromium WebView warmup (same-origin zero-redirect URLs + native Chromium UA)
                 val warmupTargets = listOf(
+                    warmupUrlForHost(originUrl.host),
                     "https://accounts.firefox.com/",
-                    primaryBase,
                     "https://api.accounts.firefox.com/"
                 ).distinct()
                 controlHttp.cookieJar.importFromWebView(warmupTargets + candidateBases.map { "$it/" })
                 val warmupOutcome = tryWebViewChallengeWarmup(warmupTargets)
                 if (warmupOutcome.cleared) {
+                    markHostPreferWebView(originUrl.host)
                     controlHttp.cookieJar.importFromWebView(
                         listOf(
                             "https://firefox.com/",
                             "https://accounts.firefox.com/",
                             "https://api.accounts.firefox.com/",
                             "https://oauth.accounts.firefox.com/",
+                            "https://profile.accounts.firefox.com/",
                             "https://vpn.mozilla.org/"
                         )
                     )
-                    if (controlHttp.cookieJar.snapshotAll().isNotEmpty()) {
-                        return@withContext true
-                    }
+                    return@withContext true
                 }
 
                 if (warmupOutcome.sawInteractiveChallenge || lastError is InteractiveVerificationRequiredException) {
-                    val verifyUrl = if (originUrl.host == "vpn.mozilla.org") {
-                        "https://vpn.mozilla.org/"
-                    } else {
-                        "https://accounts.firefox.com/"
-                    }
                     throw InteractiveVerificationRequiredException(
-                        challengeUrl = verifyUrl,
+                        challengeUrl = warmupUrlForHost(originUrl.host),
                         message = "Mozilla bot protection requested interactive verification"
                     )
                 }
@@ -359,8 +396,9 @@ class FastlyChallengeSolver(
         headers: Map<String, String>
     ): WebViewFetchResult? = webViewMutex.withLock {
         val parsed = url.toHttpUrl()
-        val origin = "https://${parsed.host}/"
-        withTimeoutOrNull(25_000L) {
+        val warmupUrl = warmupUrlForHost(parsed.host)
+        val expectedHost = parsed.host.lowercase()
+        withTimeoutOrNull(42_000L) {
             withContext(Dispatchers.Main) {
                 var wv: WebView? = null
                 try {
@@ -368,27 +406,26 @@ class FastlyChallengeSolver(
                     cookieManager.setAcceptCookie(true)
                     controlHttp.cookieJar.syncToWebView()
 
-                    val pageReady = CompletableDeferred<Boolean>()
-                    val fetchDone = CompletableDeferred<WebViewFetchResult>()
-                    val evalTriggered = AtomicBoolean(false)
+                    val activeReadyDeferred = AtomicReference(CompletableDeferred<Boolean>())
+                    val activeFetchDeferred = AtomicReference(CompletableDeferred<WebViewFetchResult>())
                     val mainHandler = Handler(Looper.getMainLooper())
 
                     wv = WebView(controlHttp.appContext).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        // Do NOT override userAgentString: keep genuine Chromium WebView UA!
+                        // Keep native Chromium WebView UA so TLS + V8 match 100%
                         cookieManager.setAcceptThirdPartyCookies(this, true)
 
                         addJavascriptInterface(
                             object {
                                 @JavascriptInterface
                                 fun onFetchResult(status: Int, bodyText: String) {
-                                    fetchDone.complete(WebViewFetchResult(status, bodyText))
+                                    activeFetchDeferred.get().complete(WebViewFetchResult(status, bodyText))
                                 }
 
                                 @JavascriptInterface
                                 fun onFetchError(errMsg: String) {
-                                    fetchDone.complete(WebViewFetchResult(0, errMsg))
+                                    activeFetchDeferred.get().complete(WebViewFetchResult(0, errMsg))
                                 }
                             },
                             "FoxifyFetchBridge"
@@ -396,7 +433,7 @@ class FastlyChallengeSolver(
 
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, urlStr: String?, favicon: Bitmap?) {
-                                // Wait until challenge settles
+                                // Wait until challenge & redirects settle
                             }
 
                             override fun onPageFinished(view: WebView?, urlStr: String?) {
@@ -405,20 +442,28 @@ class FastlyChallengeSolver(
                                     {
                                         runCatching {
                                             viewRef.evaluateJavascript(
-                                                "(function(){ return (document.title || '') + '\\n' + (document.documentElement ? document.documentElement.innerHTML.slice(0,2048) : ''); })()"
-                                            ) { snippet ->
-                                                val clean = snippet.orEmpty()
+                                                "(function(){ return JSON.stringify({ready: document.readyState, host: window.location.hostname, title: document.title || '', html: document.documentElement ? document.documentElement.innerHTML.slice(0,4096) : ''}); })()"
+                                            ) { rawJson ->
+                                                val parsedMeta = runCatching {
+                                                    val unquoted = JSONObject("{\"v\":$rawJson}").getString("v")
+                                                    JSONObject(unquoted)
+                                                }.getOrNull()
+                                                val readyState = parsedMeta?.optString("ready").orEmpty()
+                                                val curHost = parsedMeta?.optString("host").orEmpty().lowercase()
+                                                val snippet = (parsedMeta?.optString("title").orEmpty() + "\n" +
+                                                    parsedMeta?.optString("html").orEmpty())
                                                 val stillChallenged =
                                                     urlStr?.contains("_fs-ch-") == true ||
-                                                        clean.contains("Client Challenge", ignoreCase = true) ||
-                                                        clean.contains("_fs-ch-", ignoreCase = true)
-                                                if (!stillChallenged && !pageReady.isCompleted) {
-                                                    pageReady.complete(true)
+                                                        snippet.contains("Client Challenge", ignoreCase = true) ||
+                                                        snippet.contains("_fs-ch-", ignoreCase = true)
+                                                val onSameOrigin = curHost.isEmpty() || curHost == expectedHost
+                                                if (!stillChallenged && onSameOrigin && readyState == "complete") {
+                                                    activeReadyDeferred.get().complete(true)
                                                 }
                                             }
                                         }
                                     },
-                                    350L
+                                    400L
                                 )
                             }
 
@@ -430,23 +475,20 @@ class FastlyChallengeSolver(
                                 return scheme != "https" && scheme != "http"
                             }
                         }
-                        loadUrl(origin)
+                        loadUrl(warmupUrl)
                     }
 
-                    val cleared = withTimeoutOrNull(7_500L) { pageReady.await() } == true
+                    val cleared = withTimeoutOrNull(14_000L) { activeReadyDeferred.get().await() } == true
                     if (!cleared) {
-                        val verifyUrl = if (parsed.host == "vpn.mozilla.org") {
-                            "https://vpn.mozilla.org/"
-                        } else {
-                            "https://accounts.firefox.com/"
-                        }
                         throw InteractiveVerificationRequiredException(
-                            challengeUrl = verifyUrl,
+                            challengeUrl = warmupUrl,
                             message = "Mozilla bot protection requested interactive verification"
                         )
                     }
 
-                    if (evalTriggered.compareAndSet(false, true)) {
+                    suspend fun runBridgeFetch(): WebViewFetchResult? {
+                        val nextFetch = CompletableDeferred<WebViewFetchResult>()
+                        activeFetchDeferred.set(nextFetch)
                         val headersJson = JSONObject().apply {
                             for ((k, v) in headers) {
                                 if (!k.equals("User-Agent", ignoreCase = true) &&
@@ -492,9 +534,34 @@ class FastlyChallengeSolver(
                         """.trimIndent()
 
                         wv.evaluateJavascript(js, null)
+                        return withTimeoutOrNull(14_000L) { nextFetch.await() }
                     }
 
-                    val result = withTimeoutOrNull(14_000L) { fetchDone.await() }
+                    var result = runBridgeFetch()
+                    // If the specific API path returned a Fastly challenge (even though warmup passed),
+                    // let the WebView render and solve that challenge page directly once, then retry fetch().
+                    if (result != null && (result.statusCode == 406 || isChallengePage(result.body))) {
+                        val nextReady = CompletableDeferred<Boolean>()
+                        activeReadyDeferred.set(nextReady)
+                        if (isChallengePage(result.body)) {
+                            wv.loadDataWithBaseURL(
+                                "https://$expectedHost/",
+                                result.body,
+                                "text/html",
+                                "utf-8",
+                                null
+                            )
+                        } else if (expectedHost == "vpn.mozilla.org") {
+                            wv.loadUrl("https://vpn.mozilla.org/api/v1/fpn/status")
+                        } else {
+                            wv.loadUrl(warmupUrl)
+                        }
+                        val secondaryCleared = withTimeoutOrNull(10_000L) { nextReady.await() } == true
+                        if (secondaryCleared) {
+                            result = runBridgeFetch()
+                        }
+                    }
+
                     runCatching { cookieManager.flush() }
                     controlHttp.cookieJar.importFromWebView(
                         listOf(
@@ -502,9 +569,15 @@ class FastlyChallengeSolver(
                             "https://accounts.firefox.com/",
                             "https://api.accounts.firefox.com/",
                             "https://oauth.accounts.firefox.com/",
+                            "https://profile.accounts.firefox.com/",
                             "https://vpn.mozilla.org/"
                         )
                     )
+                    if (result != null && result.statusCode > 0 &&
+                        result.statusCode != 406 && !isChallengePage(result.body)
+                    ) {
+                        markHostPreferWebView(expectedHost)
+                    }
                     result
                 } finally {
                     runCatching {
@@ -547,8 +620,9 @@ class FastlyChallengeSolver(
     private fun solveChallengeOnHost(base: String, userAgent: String): Boolean {
         val solverJar = SimpleCookieJar()
         val solver = newSolverClient(solverJar)
+        val probeUrl = warmupUrlForHost(base.toHttpUrl().host)
         val page = try {
-            fetchText(solver, "$base/", userAgent = userAgent, allowChallenge = true, baseOrigin = base)
+            fetchText(solver, probeUrl, userAgent = userAgent, allowChallenge = true, baseOrigin = base)
         } catch (_: Exception) {
             return false
         }
@@ -566,7 +640,7 @@ class FastlyChallengeSolver(
         solver: OkHttpClient,
         solverJar: SimpleCookieJar
     ) {
-        val pageUrl = "$base/"
+        val pageUrl = warmupUrlForHost(base.toHttpUrl().host)
         val prefixMatch = CHALLENGE_PREFIX_REGEX.find(page)
             ?: throw FastlyChallengeException("Fastly challenge prefix missing on $base")
         val prefixUrl = base + prefixMatch.value
@@ -745,11 +819,7 @@ class FastlyChallengeSolver(
             }
             "clientmetrics" -> clientMetricsAnswer()
             "captcha" -> throw InteractiveVerificationRequiredException(
-                challengeUrl = if (baseOrigin.contains("vpn.mozilla.org")) {
-                    "https://vpn.mozilla.org/"
-                } else {
-                    "https://accounts.firefox.com/"
-                }
+                challengeUrl = warmupUrlForHost(baseOrigin.toHttpUrl().host)
             )
             else -> throw FastlyChallengeException("Unsupported Fastly challenge type '$type'")
         }
@@ -848,7 +918,7 @@ class FastlyChallengeSolver(
                         loadUrl(targetUrl)
                     }
 
-                    val deadlineMs = System.currentTimeMillis() + 7_500L
+                    val deadlineMs = System.currentTimeMillis() + 13_000L
                     while (System.currentTimeMillis() < deadlineMs) {
                         delay(350L)
                         if (cleared) {
