@@ -126,9 +126,9 @@ data class FoxifySettings(
     val connectOnAppLaunch: Boolean = false,
     val tryAlternateServers: Boolean = true,
     val bypassLan: Boolean = true,
-    val ipMode: IpMode = IpMode.DUAL_STACK,
-    val mtu: Int = 1400,
-    val dnsPreset: DnsPreset = DnsPreset.CLOUDFLARE,
+    val ipMode: IpMode = IpMode.IPV4_ONLY,
+    val mtu: Int = 1280,
+    val dnsPreset: DnsPreset = DnsPreset.GOOGLE,
     val customDohUrl: String = "https://cloudflare-dns.com/dns-query",
     val tlsFragmentEnabled: Boolean = false,
     val serverSortMode: ServerSortMode = ServerSortMode.PING

@@ -24,8 +24,14 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * Thread-safe in-memory CookieJar with Android WebView `CookieManager` bidirectional sync.
@@ -193,6 +199,24 @@ class ControlPlaneHttp(context: Context) {
         val USER_AGENT = "MozillaVPN/2.24.0 (sys:android $ANDROID_RELEASE)"
         val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Android $ANDROID_RELEASE; Mobile; rv:145.0) Gecko/145.0 Firefox/145.0"
+
+        // Diverse Fastly MASQUE Anycast IPs in 23.235.42.0/24 used as supplemental candidates
+        // for p.m1.fastly-masque.net when ISP/DoH returns <=1 or throttled IPs.
+        // Every candidate must pass TLS hostname verification + ALPN h2 before use.
+        private val FASTLY_MASQUE_ANYCAST_IPS = listOf(
+            "23.235.42.5",
+            "23.235.42.17",
+            "23.235.42.31",
+            "23.235.42.45",
+            "23.235.42.61",
+            "23.235.42.79",
+            "23.235.42.93",
+            "23.235.42.107",
+            "23.235.42.121",
+            "23.235.42.137",
+            "23.235.42.151",
+            "23.235.42.167"
+        )
     }
 
     val appContext: Context = context.applicationContext
@@ -247,12 +271,60 @@ class ControlPlaneHttp(context: Context) {
     fun resolveControlHost(hostname: String): List<InetAddress> =
         pinnedDns.lookup(hostname)
 
+    private val probeExecutor = Executors.newFixedThreadPool(6)
+
     /**
-     * Resolves a Mozilla edge hostname to verified public IP addresses before opening the TUN,
-     * falling back to clean DoH JSON resolvers (1.1.1.1 / 8.8.8.8) if the local ISP DNS
-     * returns NXDOMAIN, empty answers, or poisoned private/bogon IPs.
+     * Probes TCP + TLS 1.3 + SNI + ALPN `h2` handshake RTT (in ms) directly against [ip].
+     * Returns `-1L` if TCP, TLS, certificate verification, or ALPN `h2` fails.
      */
-    fun resolveEdgeHostPreconnect(hostname: String, includeIpv6: Boolean): List<String> {
+    fun probeEdgeIpTlsH2Ms(
+        ip: String,
+        sniHost: String,
+        port: Int,
+        timeoutMs: Int = 1800
+    ): Long {
+        return try {
+            val startNs = System.nanoTime()
+            createControlSocket().use { rawSocket ->
+                rawSocket.connect(InetSocketAddress(ip, port), timeoutMs)
+                rawSocket.soTimeout = timeoutMs
+                val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                (sslFactory.createSocket(rawSocket, sniHost, port, true) as SSLSocket).use { ssl ->
+                    val params: SSLParameters = ssl.sslParameters
+                    params.applicationProtocols = arrayOf("h2")
+                    params.endpointIdentificationAlgorithm = "HTTPS"
+                    ssl.sslParameters = params
+                    ssl.startHandshake()
+
+                    val verifier = HttpsURLConnection.getDefaultHostnameVerifier()
+                    if (!verifier.verify(sniHost, ssl.session)) {
+                        return -1L
+                    }
+                    if (ssl.applicationProtocol != "h2") {
+                        return -1L
+                    }
+                    ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                }
+            }
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
+    /**
+     * Resolves a Mozilla edge hostname via BOTH clean DoH (1.1.1.1 / 8.8.8.8) and system DNS,
+     * probes candidate IPs concurrently with real TLS+ALPN `h2` handshakes (filtering out
+     * ISP-poisoned, throttled, or DPI-blocked Anycast IPs), and returns the fastest verified IPs.
+     *
+     * If all candidates fail TLS (e.g. unfragmented ClientHello DPI block), falls back to the
+     * clean DoH-resolved public IPs so `sing-box` TLS fragmentation can take over.
+     */
+    fun resolveEdgeHostPreconnect(
+        hostname: String,
+        includeIpv6: Boolean,
+        port: Int = 2499,
+        excludedIps: Set<String> = emptySet()
+    ): List<String> {
         val trimmed = hostname.trim()
         if (trimmed.isEmpty()) return emptyList()
 
@@ -260,6 +332,8 @@ class ControlPlaneHttp(context: Context) {
             return listOf(trimmed)
         }
 
+        val dohAddrs = resolvePublicAddressesViaDoh(trimmed, includeIpv6 = includeIpv6)
+            .filter { includeIpv6 || it is Inet4Address }
         val systemAddrs = try {
             InetAddress.getAllByName(trimmed)
                 .filter { DnsWireFallback.isValidPublicAddress(it) }
@@ -267,12 +341,103 @@ class ControlPlaneHttp(context: Context) {
         } catch (_: Exception) {
             emptyList()
         }
-        if (systemAddrs.isNotEmpty()) {
-            return sortAndFormatIps(systemAddrs)
+
+        // Prefer DoH-resolved IPs first so poisoned/throttled ISP DNS entries are never trusted blindly
+        val dnsMerged = (sortAndFormatIps(dohAddrs) + sortAndFormatIps(systemAddrs)).distinct()
+        val filteredDns = dnsMerged.filterNot { it in excludedIps }.ifEmpty { dnsMerged }
+
+        val candidatesToProbe = LinkedHashSet<String>()
+        candidatesToProbe.addAll(filteredDns)
+        if (trimmed.equals("p.m1.fastly-masque.net", ignoreCase = true) && candidatesToProbe.size < 8) {
+            for (anycastIp in FASTLY_MASQUE_ANYCAST_IPS) {
+                if (anycastIp !in excludedIps) {
+                    candidatesToProbe.add(anycastIp)
+                }
+                if (candidatesToProbe.size >= 8) break
+            }
         }
 
-        val dohAddrs = resolvePublicAddressesViaDoh(trimmed, includeIpv6 = includeIpv6)
-        return sortAndFormatIps(dohAddrs)
+        val probeList = candidatesToProbe.take(8)
+        if (probeList.isEmpty()) return emptyList()
+
+        val futures: List<Future<Pair<String, Long>>> = probeList.map { ip ->
+            probeExecutor.submit<Pair<String, Long>> {
+                ip to probeEdgeIpTlsH2Ms(ip = ip, sniHost = trimmed, port = port, timeoutMs = 1800)
+            }
+        }
+
+        val verified = futures.mapNotNull { fut ->
+            try {
+                val (ip, rtt) = fut.get(2500, TimeUnit.MILLISECONDS)
+                if (rtt > 0L) ip to rtt else null
+            } catch (_: Exception) {
+                null
+            }
+        }.sortedBy { it.second }.map { it.first }
+
+        if (verified.isNotEmpty()) {
+            return verified.take(2)
+        }
+
+        // All TLS probes failed (possibly unfragmented ClientHello DPI): return genuine DNS/DoH IPs
+        // so sing-box + TLS Fragmentation retry still receives valid edge addresses.
+        return filteredDns
+    }
+
+    /**
+     * Measures real TLS+ALPN `h2` handshake RTT (with TCP fallback only when needed) for server ranking.
+     */
+    fun measureBestEdgeTlsH2Ms(
+        hostname: String,
+        port: Int,
+        includeIpv6: Boolean = false,
+        timeoutMs: Int = 1800
+    ): Long {
+        val ips = if (isIpLiteral(hostname)) {
+            listOf(hostname)
+        } else {
+            val sysIps = try {
+                sortAndFormatIps(
+                    InetAddress.getAllByName(hostname)
+                        .filter { DnsWireFallback.isValidPublicAddress(it) }
+                        .filter { includeIpv6 || it is Inet4Address }
+                )
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val dohIps = if (sysIps.size < 2) {
+                sortAndFormatIps(
+                    resolvePublicAddressesViaDoh(hostname, includeIpv6 = includeIpv6)
+                        .filter { includeIpv6 || it is Inet4Address }
+                )
+            } else {
+                emptyList()
+            }
+            (dohIps + sysIps).distinct().take(3)
+        }
+        if (ips.isEmpty()) return -1L
+
+        var best = Long.MAX_VALUE
+        for (ip in ips) {
+            val rtt = probeEdgeIpTlsH2Ms(ip = ip, sniHost = hostname, port = port, timeoutMs = timeoutMs)
+            if (rtt in 1L until best) {
+                best = rtt
+            }
+        }
+        if (best < Long.MAX_VALUE) return best
+
+        // If TLS is DPI-blocked before fragmentation, fall back to raw TCP RTT so server list isn't all -1
+        for (ip in ips) {
+            try {
+                createControlSocket().use { socket ->
+                    val startNs = System.nanoTime()
+                    socket.connect(InetSocketAddress(ip, port), timeoutMs)
+                    return ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return -1L
     }
 
     fun resolvePublicAddressesViaDoh(hostname: String, includeIpv6: Boolean = true): List<InetAddress> {
@@ -282,8 +447,8 @@ class ControlPlaneHttp(context: Context) {
         val collected = LinkedHashMap<String, InetAddress>()
         val queryTypes = if (includeIpv6) listOf("A", "AAAA") else listOf("A")
         val dohEndpoints = listOf(
-            "https://1.1.1.1/dns-query",
-            "https://8.8.8.8/resolve"
+            "https://8.8.8.8/resolve",
+            "https://1.1.1.1/dns-query"
         )
 
         val dohClient = client.newBuilder()

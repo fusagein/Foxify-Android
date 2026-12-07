@@ -2,7 +2,7 @@
 
 - **نام پروژه:** Foxify Android
 - **شناسه بسته (Application ID):** `com.foxify.vpn`
-- **نسخه فعلی:** `1.0.0` (`versionCode = 6`)
+- **نسخه فعلی:** `1.0.0` (`versionCode = 7`)
 - **پشته فناوری رابط کاربری:** **Native Android — Kotlin 2.1.0 + Jetpack Compose (Material 3 سفارشی‌شده)** (به همراه `WebView` اختصاصی فقط برای ورود با جیمیل/مرورگر `OAuth a2270f727f45f648` و حل چالش تعاملی ضد ربات Fastly)
 - **حداقل نسخه اندروید:** `minSdk = 24` (Android 7.0) · **نسخه هدف:** `targetSdk = 35` / `compileSdk = 35` (Android 15)
 - **معماری‌های پردازنده در APK:** `arm64-v8a`، `armeabi-v7a`، `x86_64`
@@ -92,5 +92,6 @@
 1. `android.permission.INTERNET`: ارتباط با سرورهای موزیلا و ایجاد تونل HTTP/2 CONNECT.
 2. `android.permission.ACCESS_NETWORK_STATE`: شناسایی شبکه فیزیکی فعال غیر از VPN و مدیریت جابه‌جایی Wi-Fi / داده همراه.
 3. `android.permission.FOREGROUND_SERVICE` و `android.permission.FOREGROUND_SERVICE_SPECIAL_USE`: اجرای پایدار سرویس `FoxifyVpnService` در پیش‌زمینه در اندروید ۱۴ و ۱۵.
-4. `android.permission.POST_NOTIFICATIONS`: نمایش اعلان وضعیت اتصال و دکمه قطع سریع در اندروید ۱۳ به بالا.
+4. `android.permission.WAKE_LOCK`: نگهداری پاسخ‌گویی Wi-Fi/پردازنده هنگام برقراری تونل فعال (`WifiLock`).
+5. `android.permission.POST_NOTIFICATIONS`: نمایش اعلان وضعیت اتصال و دکمه قطع سریع در اندروید ۱۳ به بالا.
 *(هیچ دسترسی به مکان، مخاطبین، فایل‌های شخصی، شناسه تبلیغاتی یا دوربین وجود ندارد.)*

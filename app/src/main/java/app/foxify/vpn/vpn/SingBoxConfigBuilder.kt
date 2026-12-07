@@ -28,6 +28,25 @@ object SingBoxConfigBuilder {
         "fe80::/10"
     )
 
+    private val FCM_MTALK_DOMAINS = listOf(
+        "mtalk.google.com",
+        "alt1-mtalk.google.com",
+        "alt2-mtalk.google.com",
+        "alt3-mtalk.google.com",
+        "alt4-mtalk.google.com",
+        "alt5-mtalk.google.com",
+        "alt6-mtalk.google.com",
+        "alt7-mtalk.google.com",
+        "alt8-mtalk.google.com"
+    )
+    private val FCM_FALLBACK_SUFFIXES = listOf(
+        "google.com",
+        "googleapis.com",
+        "gstatic.com",
+        "android.com"
+    )
+    private val FCM_PORTS = listOf(5228, 5229, 5230)
+
     data class DohEndpoint(
         val host: String,
         val port: Int,
@@ -203,13 +222,16 @@ object SingBoxConfigBuilder {
                     put("server", candidate.host)
                     put("server_port", candidate.port)
                     put("domain_resolver", proxyDomainResolver)
-                    put("connect_timeout", "12s")
+                    put("connect_timeout", "15s")
                     put("tcp_keep_alive", "25s")
                     put("tcp_keep_alive_interval", "10s")
                     put("version", 2)
                     put("disable_version_fallback", true)
-                    put("keep_alive_period", "20s")
-                    put("idle_timeout", "10s")
+                    put("max_concurrent_streams", 32)
+                    put("stream_receive_window", "16 MB")
+                    put("connection_receive_window", "32 MB")
+                    put("keep_alive_period", "15s")
+                    put("idle_timeout", "30s")
                     put("dynamic_bearer_token", true)
                     put("headers", buildJsonObject {
                         put("Proxy-Authorization", "Bearer $proxyPassJwt")
@@ -217,8 +239,13 @@ object SingBoxConfigBuilder {
                     put("tls", buildJsonObject {
                         put("enabled", true)
                         put("server_name", candidate.host)
+                        put("utls", buildJsonObject {
+                            put("enabled", true)
+                            put("fingerprint", "chrome")
+                        })
                         if (settings.tlsFragmentEnabled) {
                             put("fragment", true)
+                            put("fragment_fallback_delay", "300ms")
                         }
                     })
                 })
@@ -245,6 +272,12 @@ object SingBoxConfigBuilder {
                             put("outbound", "direct-out")
                         })
                     }
+                    // HTTP/2 CONNECT does not carry UDP; fail-fast non-DNS UDP (e.g. QUIC 443)
+                    // so browsers and apps switch immediately to HTTPS over TCP without stalling.
+                    add(buildJsonObject {
+                        put("network", "udp")
+                        put("action", "reject")
+                    })
                     if (!settings.ipMode.hasIpv6) {
                         add(buildJsonObject {
                             put("ip_version", 6)
@@ -257,6 +290,24 @@ object SingBoxConfigBuilder {
                             put("action", "reject")
                         })
                     }
+                    // Fastly MASQUE proxy returns 502 / stalls on non-443 ports such as Android FCM 5228-5230.
+                    add(buildJsonObject {
+                        put("domain", buildJsonArray {
+                            for (d in FCM_MTALK_DOMAINS) add(JsonPrimitive(d))
+                        })
+                        put("override_port", 443)
+                        put("outbound", "proxy-out")
+                    })
+                    add(buildJsonObject {
+                        put("domain_suffix", buildJsonArray {
+                            for (s in FCM_FALLBACK_SUFFIXES) add(JsonPrimitive(s))
+                        })
+                        put("port", buildJsonArray {
+                            for (p in FCM_PORTS) add(JsonPrimitive(p))
+                        })
+                        put("override_port", 443)
+                        put("outbound", "proxy-out")
+                    })
                     add(buildJsonObject {
                         put("outbound", "proxy-out")
                     })

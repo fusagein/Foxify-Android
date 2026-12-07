@@ -5,8 +5,10 @@ import android.content.SharedPreferences
 import app.foxify.vpn.model.AccountSession
 import app.foxify.vpn.model.ActivityLogEntry
 import app.foxify.vpn.model.AppLanguage
+import app.foxify.vpn.model.DnsPreset
 import app.foxify.vpn.model.FoxifySettings
 import app.foxify.vpn.model.GuardianEntitlement
+import app.foxify.vpn.model.IpMode
 import app.foxify.vpn.model.LogLevel
 import app.foxify.vpn.model.ProxyPass
 import app.foxify.vpn.security.AndroidKeystoreCipher
@@ -32,6 +34,8 @@ class FoxifyStore(context: Context) {
         private const val PREFS_NAME = "foxify_prefs"
         private const val SECURE_PREFS_NAME = "foxify_secure_prefs"
         private const val KEY_SETTINGS_JSON = "settings_v1"
+        private const val KEY_SETTINGS_SCHEMA_VERSION = "settings_schema_version"
+        private const val CURRENT_SETTINGS_SCHEMA_VERSION = 2
         private const val KEY_LOGS_JSON = "activity_logs_v1"
         private const val KEY_ENTITLEMENT_JSON = "entitlement_v1"
         private const val KEY_ENCRYPTED_SESSION = "enc_account_session_v1"
@@ -63,7 +67,8 @@ class FoxifyStore(context: Context) {
 
     private fun loadInitialSettings(): FoxifySettings {
         val raw = prefs.getString(KEY_SETTINGS_JSON, null)
-        val decoded = if (!raw.isNullOrBlank()) {
+        val storedSchema = prefs.getInt(KEY_SETTINGS_SCHEMA_VERSION, 1)
+        var decoded = if (!raw.isNullOrBlank()) {
             try {
                 json.decodeFromString<FoxifySettings>(raw)
             } catch (_: Exception) {
@@ -72,6 +77,27 @@ class FoxifyStore(context: Context) {
         } else {
             FoxifySettings()
         }
+
+        // One-time migration for pre-build7 persisted settings that still held legacy
+        // (DUAL_STACK, MTU 1400, CLOUDFLARE) defaults known to cause IPv6 502s and PMTU stalls.
+        if (storedSchema < CURRENT_SETTINGS_SCHEMA_VERSION) {
+            if (!raw.isNullOrBlank()) {
+                decoded = decoded.copy(
+                    ipMode = if (decoded.ipMode == IpMode.DUAL_STACK) IpMode.IPV4_ONLY else decoded.ipMode,
+                    mtu = if (decoded.mtu == 1400) 1280 else decoded.mtu.coerceIn(1280, 1500),
+                    dnsPreset = if (decoded.dnsPreset == DnsPreset.CLOUDFLARE) DnsPreset.GOOGLE else decoded.dnsPreset
+                )
+                prefs.edit()
+                    .putString(KEY_SETTINGS_JSON, json.encodeToString(decoded))
+                    .putInt(KEY_SETTINGS_SCHEMA_VERSION, CURRENT_SETTINGS_SCHEMA_VERSION)
+                    .apply()
+            } else {
+                prefs.edit()
+                    .putInt(KEY_SETTINGS_SCHEMA_VERSION, CURRENT_SETTINGS_SCHEMA_VERSION)
+                    .apply()
+            }
+        }
+
         if (!decoded.languageExplicitlySet) {
             val sysLang = Locale.getDefault().language.lowercase(Locale.ROOT)
             val detected = if (sysLang.startsWith("fa")) AppLanguage.FA else AppLanguage.EN

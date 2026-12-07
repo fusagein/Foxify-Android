@@ -223,6 +223,20 @@ class ServerDirectoryRepository(
             }
         }
 
+    /**
+     * Measures real TLS+ALPN `h2` handshake RTT (in ms) so DPI-throttled/broken edges
+     * are not falsely ranked fast by bare TCP SYN-ACK.
+     */
+    suspend fun measureTlsH2LatencyMs(host: String, port: Int, timeoutMs: Int = 1800): Long =
+        withContext(Dispatchers.IO) {
+            controlHttp.measureBestEdgeTlsH2Ms(
+                hostname = host,
+                port = port,
+                includeIpv6 = false,
+                timeoutMs = timeoutMs
+            )
+        }
+
     suspend fun pingAllLocations() = coroutineScope {
         val snapshot = _countries.value
         if (snapshot.isEmpty()) return@coroutineScope
@@ -236,7 +250,7 @@ class ServerDirectoryRepository(
         if (recNode != null) {
             jobs.add(async {
                 sem.withPermit {
-                    "auto" to measureTcpHandshakeMs(recNode.first, recNode.second)
+                    "auto" to measureTlsH2LatencyMs(recNode.first, recNode.second)
                 }
             })
         }
@@ -248,7 +262,7 @@ class ServerDirectoryRepository(
                 val cityId = "${country.code}/${city.code}"
                 jobs.add(async {
                     sem.withPermit {
-                        cityId to measureTcpHandshakeMs(target.first, target.second)
+                        cityId to measureTlsH2LatencyMs(target.first, target.second)
                     }
                 })
             }
@@ -289,8 +303,17 @@ class ServerDirectoryRepository(
                 if (recCountry != null) {
                     collectCountryCandidates(recCountry, "", rawCandidates)
                 }
-                // Also include diverse top country edges as fallback behind REC
-                for (c in currentList.filter { !it.isRecommended }.take(4)) {
+                // Also include diverse low-latency European/nearby country edges as fallback behind REC
+                val preferredFallbackCodes = listOf("DE", "NL", "AT", "CH", "SE", "FI", "GB", "FR")
+                val fallbackCountries = currentList.filter { !it.isRecommended }
+                    .sortedWith(
+                        compareBy<VpnCountry> { c ->
+                            val idx = preferredFallbackCodes.indexOf(c.code.uppercase(Locale.ROOT))
+                            if (idx >= 0) idx else preferredFallbackCodes.size
+                        }.thenBy { it.name }
+                    )
+                    .take(5)
+                for (c in fallbackCountries) {
                     val firstCity = c.cities.firstOrNull() ?: continue
                     val firstNode = firstCity.usableServers.firstOrNull() ?: continue
                     val target = firstNode.resolveConnectTarget() ?: continue
@@ -321,7 +344,7 @@ class ServerDirectoryRepository(
 
             val probed = deduplicated.mapIndexed { idx, cand ->
                 async {
-                    val rtt = measureTcpHandshakeMs(cand.host, cand.port, timeoutMs = 1400)
+                    val rtt = measureTlsH2LatencyMs(cand.host, cand.port, timeoutMs = 1600)
                     Triple(idx, cand.copy(latencyMs = rtt), rtt)
                 }
             }.awaitAll()

@@ -7,6 +7,9 @@
     <!-- Required to inspect active non-VPN physical networks, handle Wi-Fi/Cellular handoffs, and bind control-plane sockets -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- Keeps Wi-Fi / CPU responsive while active VPN tunnel forwards traffic -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- Required to run FoxifyVpnService as a persistent foreground service while connected -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />

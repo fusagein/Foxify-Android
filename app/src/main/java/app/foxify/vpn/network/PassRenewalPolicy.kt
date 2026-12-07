@@ -26,10 +26,17 @@ object PassRenewalPolicy {
             return false
         }
         val lower = trimmed.lowercase()
-        if (lower.contains("http2: client connection force closed via clientconn.close")) {
+        if (lower.contains("http2: client connection force closed via clientconn.close") ||
+            lower.contains("client connection lost") ||
+            lower.contains("received goaway")
+        ) {
             return true
         }
-        if (lower.contains("client connection lost")) {
+        if (lower.contains("outbound/http[proxy-out]") &&
+            (lower.contains("i/o timeout") ||
+                lower.contains("broken pipe") ||
+                lower.contains("connection reset"))
+        ) {
             return true
         }
         if (lower.contains("connection upload handshake:") &&
@@ -51,6 +58,19 @@ object PassRenewalPolicy {
             return true
         }
         return false
+    }
+
+    fun isUpstreamGatewayErrorLog(logLine: String): Boolean {
+        val trimmed = logLine.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("DEBUG[", ignoreCase = true)) {
+            return false
+        }
+        val lower = trimmed.lowercase()
+        return lower.contains("outbound/http[proxy-out]") &&
+            (lower.contains("unexpected status: 502") ||
+                lower.contains("unexpected status: 503") ||
+                lower.contains("unexpected status: 504") ||
+                lower.contains("stream error:"))
     }
 
     fun computeRetryBackoffSeconds(failureCount: Int, error: Throwable): Long {

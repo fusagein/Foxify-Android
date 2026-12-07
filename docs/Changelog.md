@@ -1,5 +1,25 @@
 # Foxify Android — تاریخچه تغییرات (Changelog)
 
+## [1.0.0] (`com.foxify.vpn`, build 7) — 2026-12-07
+
+### رفع ریشه‌ای کندی شدید پس از اتصال و خطاهای `502 Bad Gateway`
+- **رفع سیاه‌چاله مسیریابی DNS در رابط TUN اندروید (`FoxifyPlatformInterface.kt`):**
+  - افزودن مسیر صریح `/32` (و `/128` برای IPv6) روی تمامی نشانی‌های DNS رابط TUN (`172.19.0.2/32` و `fdfe:dcba:9876::2/128`) پس از بارگذاری `inet4RouteRange`/`inet6RouteRange` در `openTun()`: پیش از این، فعال بودن `bypassLan` رنج `172.16.0.0/12` را در `route_exclude_address` قرار می‌داد و `172.19.0.2` را از جدول مسیر TUN حذف می‌کرد که باعث تایم‌اوت DNS سیستم روی برنامه‌ها می‌شد در حالی که پروب `loopback` سبز می‌ماند.
+  - سرکوب سریع و بدون اتلاف وقت درخواست‌های `AAAA` در `local-dns` هنگام فعال بودن `IPv4 only` و فراخوانی `VpnService.setUnderlyingNetworks(...)` هنگام باز شدن TUN و تغییر شبکه فیزیکی.
+- **بهینه‌سازی کامل HTTP/2 CONNECT، اثرانگشت TLS و قوانین مسیریابی (`SingBoxConfigBuilder.kt`):**
+  - تنظیم پنجره‌های جریان و چندگانه‌سازی HTTP/2 متناسب با مسیرهای پرپینگ و ناپایدار: `"max_concurrent_streams": 32`، `"stream_receive_window": "16 MB"`، `"connection_receive_window": "32 MB"`، `"keep_alive_period": "15s"`، `"idle_timeout": "30s"` و `"connect_timeout": "15s"` (رفع پارگی زودهنگام اتصال در نوسانات موبایل).
+  - فعال‌سازی `"utls": { "enabled": true, "fingerprint": "chrome" }` روی خروجی `proxy-out` (کامپایل‌شده با تگ `with_utls` در `libbox.aar`) و افزودن `"fragment_fallback_delay": "300ms"` در حالت `TLS Fragment`.
+  - مسدودسازی فوری UDP غیردی‌ان‌اس (`{"network": "udp", "action": "reject"}` جهت سوئیچ آنی مرورگرها از QUIC به HTTPS/TCP بدون گیرکردن) و هدایت پورت‌های پوش اندروید `5228–5230` (`mtalk.google.com` و دامنه‌های گوگل) با `"override_port": 443` برای جلوگیری از خطاهای `502 Bad Gateway` در پروکسی Fastly.
+- **پیش‌تنظیم بهینه شبکه موبایل و مهاجرت یک‌باره (`Models.kt`, `FoxifyStore.kt`):**
+  - تغییر مقادیر پیش‌فرض به `IPv4 only` (حذف `502`های IPv6 در Fastly)، `MTU = 1280` (جلوگیری از سیاه‌چاله PMTU در شبکه همراه) و `Google DoH (8.8.8.8)` همراه با مهاجرت یک‌باره برای کاربرانی که در بیلدهای قبلی تنظیمات پیش‌فرض دست‌نخورده داشتند.
+- **انتخاب هوشمند لبه با تست واقعی `TLS + ALPN h2`، چرخش IP و پایش `502` (`ControlPlaneHttp.kt`, `ServerDirectoryRepository.kt`, `ExitIpVerifier.kt`, `PassRenewalPolicy.kt`, `FoxifyVpnService.kt`):**
+  - ارتقای `resolveEdgeHostPreconnect` به ادغام هم‌زمان DoH (`8.8.8.8` و `1.1.1.1`) و DNS سیستم + استخر تکمیلی Anycast Fastly (`23.235.42.x`) برای `p.m1.fastly-masque.net` و رتبه‌بندی نامزدها بر اساس تست واقعی `TLS + ALPN h2` (`measureBestEdgeTlsH2Ms`) به‌جای TCP SYN-ACK خام.
+  - ارتقای `ExitIpVerifier` به راستی‌آزمایی انتقال واقعی بدنه داده (`cp.cloudflare.com/cdn-cgi/trace` و `detectportal.firefox.com/canonical.html`)، افزودن `WifiLock` (`WAKE_LOCK` در `AndroidManifest.xml`)، ردیابی IPهای معیوب (`failedEdgeIps`) و پایش هوشمند خطاهای `502/503/504` / `GOAWAY` در `PassRenewalPolicy` و `FoxifyVpnService`.
+- **حفظ نسخه و آپدیت مستقیم (`app/build.gradle.kts`):**
+  - حفظ `versionName = "1.0.0"` و ارتقای `versionCode = 7` با همان کلید امضای دائمی (`df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`).
+
+---
+
 ## [1.0.0] (`com.foxify.vpn`, build 6) — 2026-12-07
 
 ### رفع ریشه‌ای خطای `Bad Request: Invalid query parameter` در ورود با مرورگر/جیمیل، رفع خرابی ورود عادی و حذف متن زرد کارت حساب

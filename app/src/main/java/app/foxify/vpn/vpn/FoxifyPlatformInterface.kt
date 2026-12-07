@@ -50,7 +50,8 @@ class FoxifyPlatformInterface(
     private val vpnService: VpnService,
     private val store: FoxifyStore,
     private val controlHttp: ControlPlaneHttp,
-    private val onTunOpened: (ParcelFileDescriptor) -> Unit
+    private val onTunOpened: (ParcelFileDescriptor) -> Unit,
+    private val onUnderlyingNetworkChanged: ((Network?) -> Unit)? = null
 ) : PlatformInterface {
 
     private val connectivityManager =
@@ -92,6 +93,19 @@ class FoxifyPlatformInterface(
             val parsedQuery = DnsWireFallback.parseQuery(message)
             val isAddressQuery = parsedQuery != null &&
                 (parsedQuery.qtype == DnsWireFallback.TYPE_A || parsedQuery.qtype == DnsWireFallback.TYPE_AAAA)
+
+            // Fast-suppress AAAA queries on IPv4-only mode so local-dns never wastes
+            // time querying ISP DNS or DoH for unreachable IPv6 records.
+            if (parsedQuery != null &&
+                parsedQuery.qtype == DnsWireFallback.TYPE_AAAA &&
+                !store.settings.value.ipMode.hasIpv6
+            ) {
+                val emptyAnswer = DnsWireFallback.buildResponseFromAddresses(message, emptyList())
+                if (emptyAnswer != null && completed.compareAndSet(false, true)) {
+                    ctx.rawSuccess(emptyAnswer)
+                    return
+                }
+            }
 
             fun isAcceptableAnswer(answer: ByteArray, callbackRcode: Int): Boolean {
                 val packetRcode = DnsWireFallback.extractRcode(answer)
@@ -266,34 +280,27 @@ class FoxifyPlatformInterface(
             builder.setMetered(false)
         }
 
-        val mtu = options.mtu.takeIf { it in 1280..1500 } ?: 1400
+        val mtu = options.mtu.takeIf { it in 1280..1500 } ?: 1280
         builder.setMtu(mtu)
 
+        var hasTunV4 = false
         val inet4Iter = options.inet4Address
         while (inet4Iter != null && inet4Iter.hasNext()) {
             val prefix = inet4Iter.next()
             builder.addAddress(prefix.address(), prefix.prefix())
+            hasTunV4 = true
         }
 
+        var hasTunV6 = false
         val inet6Iter = options.inet6Address
         while (inet6Iter != null && inet6Iter.hasNext()) {
             val prefix = inet6Iter.next()
             builder.addAddress(prefix.address(), prefix.prefix())
+            hasTunV6 = true
         }
 
         var addedAnyRoute = false
         if (options.autoRoute) {
-            try {
-                val dnsIter = options.dnsServerAddress
-                while (dnsIter != null && dnsIter.hasNext()) {
-                    val dnsAddr = dnsIter.next()
-                    if (!dnsAddr.isNullOrBlank()) {
-                        builder.addDnsServer(dnsAddr)
-                    }
-                }
-            } catch (_: Exception) {
-            }
-
             val route4 = options.inet4RouteRange
             while (route4 != null && route4.hasNext()) {
                 val r = route4.next()
@@ -306,6 +313,31 @@ class FoxifyPlatformInterface(
                 val r = route6.next()
                 builder.addRoute(r.address(), r.prefix())
                 addedAnyRoute = true
+            }
+
+            // Explicitly add host /32 or /128 routes for every TUN DNS server AFTER route ranges:
+            // when bypassLan is enabled, route_exclude_address excludes 172.16.0.0/12 which
+            // otherwise blackholes 172.19.0.2 and prevents system DNS queries from entering TUN.
+            val dnsServers = mutableListOf<String>()
+            try {
+                val dnsIter = options.dnsServerAddress
+                while (dnsIter != null && dnsIter.hasNext()) {
+                    val dnsAddr = dnsIter.next()?.trim().orEmpty()
+                    if (dnsAddr.isNotEmpty()) {
+                        dnsServers.add(dnsAddr)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            if (dnsServers.isEmpty()) {
+                if (hasTunV4) dnsServers.add("172.19.0.2")
+                if (hasTunV6) dnsServers.add("fdfe:dcba:9876::2")
+            }
+            for (dnsAddr in dnsServers.distinct()) {
+                runCatching {
+                    builder.addDnsServer(dnsAddr)
+                    builder.addRoute(dnsAddr, if (dnsAddr.contains(':')) 128 else 32)
+                }
             }
         }
         if (!addedAnyRoute) {
@@ -328,6 +360,7 @@ class FoxifyPlatformInterface(
 
         val pfd = builder.establish()
             ?: throw IllegalStateException("VpnService establish returned null")
+        onUnderlyingNetworkChanged?.invoke(collectPhysicalInternetNetworks().firstOrNull()?.network)
         onTunOpened(pfd)
         return pfd.fd
     }
@@ -452,6 +485,7 @@ class FoxifyPlatformInterface(
             if (best == null) {
                 if (lastNotifiedIfKey != "none") {
                     lastNotifiedIfKey = "none"
+                    onUnderlyingNetworkChanged?.invoke(null)
                     listener.updateDefaultInterface("", -1, false, false)
                 }
                 return
@@ -461,6 +495,7 @@ class FoxifyPlatformInterface(
             val key = "${best.ifName}:$ifIndex:$isExpensive"
             if (lastNotifiedIfKey == key) return
             lastNotifiedIfKey = key
+            onUnderlyingNetworkChanged?.invoke(best.network)
             listener.updateDefaultInterface(best.ifName, ifIndex, isExpensive, false)
         } catch (_: Exception) {
         }

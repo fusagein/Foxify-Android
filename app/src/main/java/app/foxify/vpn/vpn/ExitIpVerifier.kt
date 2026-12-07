@@ -56,23 +56,30 @@ class ExitIpVerifier {
         }
         val tunnelClient = buildLoopbackTunnelClient(loopbackPort, loopbackPassword, timeoutSec = timeoutSec.coerceIn(3L, 15L))
         val probeUrls = listOf(
-            "https://cp.cloudflare.com/generate_204",
-            "https://connectivitycheck.gstatic.com/generate_204",
+            "https://cp.cloudflare.com/cdn-cgi/trace",
             "https://detectportal.firefox.com/canonical.html",
-            "https://1.1.1.1/cdn-cgi/trace"
+            "https://1.1.1.1/cdn-cgi/trace",
+            "https://cp.cloudflare.com/generate_204",
+            "https://connectivitycheck.gstatic.com/generate_204"
         )
         val failures = mutableListOf<String>()
         try {
             for (url in probeUrls) {
                 try {
+                    val startMs = System.currentTimeMillis()
                     val req = Request.Builder()
                         .url(url)
                         .header("User-Agent", "FoxifyConnectivityProbe/1.0")
                         .get()
                         .build()
                     tunnelClient.newCall(req).execute().use { resp ->
-                        if (resp.code in 200..299) {
-                            return@withContext VerificationResult(true, "$url -> HTTP ${resp.code}")
+                        val bodyBytes = runCatching { resp.body?.bytes() }.getOrNull()
+                        val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        if (resp.code in 200..299 && bodyBytes != null) {
+                            return@withContext VerificationResult(
+                                true,
+                                "$url -> HTTP ${resp.code} (${bodyBytes.size}B in ${elapsedMs}ms)"
+                            )
                         }
                         failures.add("${hostOf(url)}=HTTP ${resp.code}")
                     }

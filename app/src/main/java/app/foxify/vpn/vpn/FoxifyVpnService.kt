@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.VpnService
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
@@ -93,7 +94,12 @@ class FoxifyVpnService : VpnService() {
                 d.contains("eof") ||
                 d.contains("ssl") ||
                 d.contains("handshake") ||
-                d.contains("broken pipe")
+                d.contains("broken pipe") ||
+                d.contains("timed out") ||
+                d.contains("timeout") ||
+                d.contains("unexpected end of stream") ||
+                d.contains("protocol") ||
+                d.contains("http 502")
         }
     }
 
@@ -107,10 +113,13 @@ class FoxifyVpnService : VpnService() {
     private val openTunDescriptors = mutableListOf<ParcelFileDescriptor>()
     private val urgentRenewalRequested = AtomicBoolean(false)
     private val urgentRecoveryRequested = AtomicBoolean(false)
+    private val gatewayVerificationRequested = AtomicBoolean(false)
     private val recoveryInProgress = AtomicBoolean(false)
     private val activeSessionId = AtomicLong(0L)
     @Volatile
     private var activeCandidate: ProxyCandidate? = null
+    @Volatile
+    private var activeEdgeIps: List<String> = emptyList()
     @Volatile
     private var activeLoopbackPort: Int = 0
     @Volatile
@@ -120,6 +129,9 @@ class FoxifyVpnService : VpnService() {
     @Volatile
     private var activePassExpiresAtSec: Long = 0L
     private val recentCollapseTimesMs = ArrayDeque<Long>()
+    private val recentGatewayErrorTimesMs = ArrayDeque<Long>()
+    private val failedEdgeIps = LinkedHashSet<String>()
+    private var wifiLock: WifiManager.WifiLock? = null
     private var idleReceiverRegistered = false
 
     private val appContainer by lazy { (application as FoxifyApplication).container }
@@ -193,8 +205,13 @@ class FoxifyVpnService : VpnService() {
         renewalJob?.cancel()
         watchdogJob?.cancel()
         urgentRecoveryRequested.set(false)
+        gatewayVerificationRequested.set(false)
         recoveryInProgress.set(false)
         synchronized(recentCollapseTimesMs) { recentCollapseTimesMs.clear() }
+        synchronized(recentGatewayErrorTimesMs) { recentGatewayErrorTimesMs.clear() }
+        synchronized(failedEdgeIps) { failedEdgeIps.clear() }
+        activeEdgeIps = emptyList()
+        acquireWifiLock()
         VpnRuntimeBus.updateSnapshot {
             TrafficSnapshot(state = VpnConnectionState.CONNECTING)
         }
@@ -356,17 +373,21 @@ class FoxifyVpnService : VpnService() {
         val loopbackPort = allocateEphemeralLoopbackPort()
         val loopbackSecret = VpnRuntimeBus.generateRandomSecretHex()
 
+        val excludedSnapshot = synchronized(failedEdgeIps) { failedEdgeIps.toSet() }
         val preResolvedEdgeIps = withContext(Dispatchers.IO) {
             appContainer.controlHttp.resolveEdgeHostPreconnect(
                 hostname = candidate.host,
-                includeIpv6 = settings.ipMode.hasIpv6
+                includeIpv6 = settings.ipMode.hasIpv6,
+                port = candidate.port,
+                excludedIps = excludedSnapshot
             )
         }
+        activeEdgeIps = preResolvedEdgeIps
         if (preResolvedEdgeIps.isNotEmpty()) {
             appContainer.store.appendLog(
                 LogLevel.INFO,
                 "DNS",
-                "Pre-resolved ${candidate.host} -> ${preResolvedEdgeIps.joinToString(", ")}"
+                "Verified ${candidate.host} -> ${preResolvedEdgeIps.joinToString(", ")}"
             )
         } else {
             appContainer.store.appendLog(
@@ -409,6 +430,11 @@ class FoxifyVpnService : VpnService() {
             loopbackPassword = loopbackSecret
         )
         if (!verification.ok) {
+            if (preResolvedEdgeIps.isNotEmpty()) {
+                synchronized(failedEdgeIps) {
+                    failedEdgeIps.add(preResolvedEdgeIps.first())
+                }
+            }
             stopStatusTelemetryClient()
             try {
                 srv.closeService()
@@ -510,7 +536,25 @@ class FoxifyVpnService : VpnService() {
                     lastBytesCheckAtMs = nowMs
                 }
 
+                var gatewayCheckFailed = false
+                if (gatewayVerificationRequested.getAndSet(false) &&
+                    currentPortInWatchdog() in 1024..65535 &&
+                    activeLoopbackSecret.isNotBlank()
+                ) {
+                    val gwCheck = appContainer.exitIpVerifier.verifyTunnelConnectivity(
+                        loopbackPort = activeLoopbackPort,
+                        loopbackPassword = activeLoopbackSecret,
+                        timeoutSec = 5L
+                    )
+                    if (gwCheck.ok) {
+                        synchronized(recentGatewayErrorTimesMs) { recentGatewayErrorTimesMs.clear() }
+                    } else {
+                        gatewayCheckFailed = true
+                    }
+                }
+
                 val triggered = urgentRecoveryRequested.getAndSet(false) ||
+                    gatewayCheckFailed ||
                     singleErrorAgedOut ||
                     unidirectionalStallChecks >= 2
 
@@ -584,6 +628,12 @@ class FoxifyVpnService : VpnService() {
                 "RECOVERY",
                 "In-place HTTP/2 reset did not restore traffic (${fastCheck.detail}); switching edge server…"
             )
+        }
+        val failingPrimaryIp = activeEdgeIps.firstOrNull()
+        if (!failingPrimaryIp.isNullOrBlank()) {
+            synchronized(failedEdgeIps) {
+                failedEdgeIps.add(failingPrimaryIp)
+            }
         }
 
         val settings = appContainer.store.settings.value
@@ -687,6 +737,11 @@ class FoxifyVpnService : VpnService() {
                 synchronized(openTunDescriptors) {
                     openTunDescriptors.add(pfd)
                 }
+            },
+            onUnderlyingNetworkChanged = { net ->
+                runCatching {
+                    setUnderlyingNetworks(net?.let { arrayOf(it) })
+                }
             }
         )
         val server = Libbox.newCommandServer(handler, platform)
@@ -739,6 +794,18 @@ class FoxifyVpnService : VpnService() {
                         }
                         if (shouldRecoverNow) {
                             urgentRecoveryRequested.set(true)
+                        }
+                    } else if (isConnected && !recoveryInProgress.get() && PassRenewalPolicy.isUpstreamGatewayErrorLog(line)) {
+                        val nowMs = System.currentTimeMillis()
+                        val shouldProbeGateway = synchronized(recentGatewayErrorTimesMs) {
+                            while (recentGatewayErrorTimesMs.isNotEmpty() && nowMs - recentGatewayErrorTimesMs.first() > 15_000L) {
+                                recentGatewayErrorTimesMs.removeFirst()
+                            }
+                            recentGatewayErrorTimesMs.addLast(nowMs)
+                            recentGatewayErrorTimesMs.size >= 3
+                        }
+                        if (shouldProbeGateway) {
+                            gatewayVerificationRequested.set(true)
                         }
                     }
                     // sing-box log.Level: 0=PANIC, 1=FATAL, 2=ERROR, 3=WARN, 4=INFO, 5=DEBUG, 6=TRACE
@@ -821,13 +888,17 @@ class FoxifyVpnService : VpnService() {
         watchdogJob?.cancel()
         watchdogJob = null
         urgentRecoveryRequested.set(false)
+        gatewayVerificationRequested.set(false)
         recoveryInProgress.set(false)
         activeCandidate = null
+        activeEdgeIps = emptyList()
         activeLoopbackPort = 0
         activeLoopbackSecret = ""
         activePassToken = ""
         activePassExpiresAtSec = 0L
         synchronized(recentCollapseTimesMs) { recentCollapseTimesMs.clear() }
+        synchronized(recentGatewayErrorTimesMs) { recentGatewayErrorTimesMs.clear() }
+        synchronized(failedEdgeIps) { failedEdgeIps.clear() }
         activeSessionId.set(0L)
 
         VpnRuntimeBus.updateSnapshot { prev ->
@@ -851,6 +922,7 @@ class FoxifyVpnService : VpnService() {
     }
 
     private fun teardownEngine() {
+        releaseWifiLock()
         stopStatusTelemetryClient()
         try {
             commandServer?.closeService()
@@ -862,6 +934,32 @@ class FoxifyVpnService : VpnService() {
         }
         commandServer = null
         closeTrackedTunDescriptors()
+    }
+
+    private fun currentPortInWatchdog(): Int = activeLoopbackPort
+
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val lock = wm.createWifiLock(mode, "Foxify:VpnTunnel")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            wifiLock = lock
+        }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        }
+        wifiLock = null
     }
 
     private fun closeTrackedTunDescriptors() {

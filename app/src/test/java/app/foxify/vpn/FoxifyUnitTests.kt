@@ -143,12 +143,38 @@ class FoxifyUnitTests {
         assertEquals(2, proxyOut["version"]?.jsonPrimitive?.int)
         assertTrue(proxyOut["disable_version_fallback"]!!.jsonPrimitive.boolean)
         assertTrue(proxyOut["dynamic_bearer_token"]!!.jsonPrimitive.boolean)
-        assertEquals("20s", proxyOut["keep_alive_period"]?.jsonPrimitive?.content)
-        assertEquals("10s", proxyOut["idle_timeout"]?.jsonPrimitive?.content)
+        assertEquals(32, proxyOut["max_concurrent_streams"]?.jsonPrimitive?.int)
+        assertEquals("16 MB", proxyOut["stream_receive_window"]?.jsonPrimitive?.content)
+        assertEquals("32 MB", proxyOut["connection_receive_window"]?.jsonPrimitive?.content)
+        assertEquals("15s", proxyOut["keep_alive_period"]?.jsonPrimitive?.content)
+        assertEquals("30s", proxyOut["idle_timeout"]?.jsonPrimitive?.content)
         assertEquals("25s", proxyOut["tcp_keep_alive"]?.jsonPrimitive?.content)
         assertEquals("10s", proxyOut["tcp_keep_alive_interval"]?.jsonPrimitive?.content)
-        assertEquals("12s", proxyOut["connect_timeout"]?.jsonPrimitive?.content)
-        assertTrue(proxyOut["tls"]!!.jsonObject["fragment"]!!.jsonPrimitive.boolean)
+        assertEquals("15s", proxyOut["connect_timeout"]?.jsonPrimitive?.content)
+        val tlsObj = proxyOut["tls"]!!.jsonObject
+        assertTrue(tlsObj["fragment"]!!.jsonPrimitive.boolean)
+        assertEquals("300ms", tlsObj["fragment_fallback_delay"]?.jsonPrimitive?.content)
+        assertTrue(tlsObj["utls"]!!.jsonObject["enabled"]!!.jsonPrimitive.boolean)
+        assertEquals("chrome", tlsObj["utls"]!!.jsonObject["fingerprint"]?.jsonPrimitive?.content)
+
+        val rules = parsed["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(
+            rules.any {
+                it["network"]?.jsonPrimitive?.content == "udp" &&
+                    it["action"]?.jsonPrimitive?.content == "reject"
+            }
+        )
+        assertTrue(
+            rules.any {
+                it["override_port"]?.jsonPrimitive?.int == 443 &&
+                    it["outbound"]?.jsonPrimitive?.content == "proxy-out"
+            }
+        )
+
+        val defaults = FoxifySettings()
+        assertEquals(IpMode.IPV4_ONLY, defaults.ipMode)
+        assertEquals(1280, defaults.mtu)
+        assertEquals(DnsPreset.GOOGLE, defaults.dnsPreset)
 
         val dnsObj = parsed["dns"]!!.jsonObject
         assertEquals("6s", dnsObj["timeout"]?.jsonPrimitive?.content)
@@ -277,6 +303,21 @@ class FoxifyUnitTests {
         assertFalse(
             PassRenewalPolicy.isTunnelCollapseErrorLog(
                 "ERROR[0001] dns: exchange failed: connection refused"
+            )
+        )
+        assertTrue(
+            PassRenewalPolicy.isTunnelCollapseErrorLog(
+                "ERROR[0002] outbound/http[proxy-out]: i/o timeout"
+            )
+        )
+        assertTrue(
+            PassRenewalPolicy.isUpstreamGatewayErrorLog(
+                "ERROR[0003] outbound/http[proxy-out]: unexpected status: 502 Bad Gateway"
+            )
+        )
+        assertFalse(
+            PassRenewalPolicy.isUpstreamGatewayErrorLog(
+                "DEBUG[0003] outbound/http[proxy-out]: unexpected status: 502 Bad Gateway"
             )
         )
         assertEquals(
@@ -432,6 +473,16 @@ class FoxifyUnitTests {
         assertTrue(
             FoxifyVpnService.isLikelyTlsOrResetFailure(
                 "cp.cloudflare.com=ConnectionResetException: Connection reset"
+            )
+        )
+        assertTrue(
+            FoxifyVpnService.isLikelyTlsOrResetFailure(
+                "cp.cloudflare.com=SocketTimeoutException: connect timed out"
+            )
+        )
+        assertTrue(
+            FoxifyVpnService.isLikelyTlsOrResetFailure(
+                "cp.cloudflare.com=HTTP 502"
             )
         )
         assertFalse(
