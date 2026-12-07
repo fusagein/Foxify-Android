@@ -1,9 +1,9 @@
 # Foxify Android — گزارش تست و راستی‌آزمایی (Test & Verification Report)
 
 - **شناسه بسته (`applicationId`):** `com.foxify.vpn`
-- **نسخه مورد بررسی:** `1.0.0` (`versionCode = 3`)
-- **تاریخ اجرا:** `2026-12-06`
-- **فایل خروجی بررسی‌شده:** `Foxify.apk` (`SHA-256: 6648364791bad943fc23992c925e02e2eec26c8edc8d37502866dee793636364`)
+- **نسخه مورد بررسی:** `1.0.0` (`versionCode = 4`)
+- **تاریخ اجرا:** `2026-12-07`
+- **فایل خروجی بررسی‌شده:** `Foxify.apk` (`SHA-256: b834880d881045b40da661b65c9dece644f144ac5ee62b1781d72982c268198e`)
 
 ---
 
@@ -30,4 +30,4 @@
 ### ۱.۲ بررسی سلامت APK نهایی (`R8` + `apksigner` + `aapt2`)
 - کامپایل نسخه Release با `OpenJDK 17.0.21.1` و `Android SDK Platform 35` و بهینه‌سازی با `R8` (`minifyReleaseWithR8` + `shrinkReleaseRes`) همراه با نگهداری `@JavascriptInterface` برای پل‌های `WebChannel` و `FoxifyFetchBridge` با موفقیت کامل انجام شد (`BUILD SUCCESSFUL`).
 - امضای دیجیتال فایل `Foxify.apk` با `apksigner verify --verbose` تأیید شد (**APK Signature Scheme v2 = true** و **v3 = true**، گواهی ثابت `df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`).
-- خروجی `aapt2 dump badging` شناسه بسته `com.foxify.vpn` و نسخه `1.0.0` (`versionCode = 3`, `targetSdkVersion = 35`, `minSdkVersion = 24`) را تأیید کرد.
+- خروجی `aapt2 dump badging` شناسه بسته `com.foxify.vpn` و نسخه `1.0.0` (`versionCode = 4`, `targetSdkVersion = 35`, `minSdkVersion = 24`) را تأیید کرد.

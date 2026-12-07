@@ -1,5 +1,19 @@
 # Foxify Android — تاریخچه تغییرات (Changelog)
 
+## [1.0.0] (`com.foxify.vpn`, build 4) — 2026-12-07
+
+### رفع قطعی وسط اتصال (`http2: client connection force closed via ClientConn.Close` / توقف DNS)
+- **افزودن HTTP/2 Keepalive و TCP Keepalive به پیکربندی هسته (`SingBoxConfigBuilder.kt`):**
+  - تنظیم `"keep_alive_period": "20s"` (`ReadIdleTimeout`)، `"idle_timeout": "10s"` (`PingTimeout`)، `"connect_timeout": "12s"`، `"tcp_keep_alive": "25s"` و `"tcp_keep_alive_interval": "10s"` روی خروجی `proxy-out` (`HTTP/2 CONNECT`) جهت جلوگیری از قطع خاموش سوکت در NAT اپراتور و شناسایی سریع اتصالات نیمه‌باز پیش از گیرکردن ترافیک و DNS.
+  - افزودن `"timeout": "6s"`، `"cache_capacity": 4096` و `"optimistic": { "enabled": true, "timeout": "1h" }` به بخش `dns` برای پاسخ فوری به دامنه‌های کش‌شده و جلوگیری از قفل شدن ۱۰ ثانیه‌ای استعلام‌های DoH.
+- **موتور بازیابی خودکار وسط اتصال و جابه‌جایی سرور (`FoxifyVpnService.kt`, `PassRenewalPolicy.kt`, `ExitIpVerifier.kt`):**
+  - افزودن پایشگر لحظه‌ای خطاهای فروپاشی تونل در لاگ هسته (`PassRenewalPolicy.isTunnelCollapseErrorLog`: خطاهای `ClientConn.Close`، `client connection lost`، `EOF` و خطای DNS) و پایش توقف جریان ورودی (`watchdogJob`).
+  - بازیابی سریع درجا با `commandServer.resetNetwork()` و تمدید احتمالی توکن Guardian بدون قطع رابط TUN؛ و در صورت عدم پاسخ سرور فعلی، تغییر خودکار به سرور لبه جایگزین (`startOrReloadService` با پیش‌رزولوشن تازه DNS).
+- **حفظ نسخه و آپدیت مستقیم (`app/build.gradle.kts`):**
+  - حفظ `versionName = "1.0.0"` و ارتقای `versionCode = 4` با همان کلید امضای دائمی (`df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`).
+
+---
+
 ## [1.0.0] (`com.foxify.vpn`, build 3) — 2026-12-06
 
 ### رفع کامل خطای `Mozilla bot protection requested interactive verification` روی اینترنت همراه ایران

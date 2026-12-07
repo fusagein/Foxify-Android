@@ -141,7 +141,17 @@ class FoxifyUnitTests {
         assertEquals(2, proxyOut["version"]?.jsonPrimitive?.int)
         assertTrue(proxyOut["disable_version_fallback"]!!.jsonPrimitive.boolean)
         assertTrue(proxyOut["dynamic_bearer_token"]!!.jsonPrimitive.boolean)
+        assertEquals("20s", proxyOut["keep_alive_period"]?.jsonPrimitive?.content)
+        assertEquals("10s", proxyOut["idle_timeout"]?.jsonPrimitive?.content)
+        assertEquals("25s", proxyOut["tcp_keep_alive"]?.jsonPrimitive?.content)
+        assertEquals("10s", proxyOut["tcp_keep_alive_interval"]?.jsonPrimitive?.content)
+        assertEquals("12s", proxyOut["connect_timeout"]?.jsonPrimitive?.content)
         assertTrue(proxyOut["tls"]!!.jsonObject["fragment"]!!.jsonPrimitive.boolean)
+
+        val dnsObj = parsed["dns"]!!.jsonObject
+        assertEquals("6s", dnsObj["timeout"]?.jsonPrimitive?.content)
+        assertEquals(4096, dnsObj["cache_capacity"]?.jsonPrimitive?.int)
+        assertTrue(dnsObj["optimistic"]!!.jsonObject["enabled"]!!.jsonPrimitive.boolean)
 
         val tunIn = parsed["inbounds"]!!.jsonArray.first {
             it.jsonObject["tag"]?.jsonPrimitive?.content == "tun-in"
@@ -250,6 +260,21 @@ class FoxifyUnitTests {
         assertTrue(
             PassRenewalPolicy.isProxyAuthRejectedLog(
                 "ERROR[0012] outbound/http[proxy-out]: unexpected status: 401 Unauthorized"
+            )
+        )
+        assertTrue(
+            PassRenewalPolicy.isTunnelCollapseErrorLog(
+                "ERROR[0810] [2034189243 9.99s] router: process DNS packet: http2: client connection force closed via ClientConn.Close"
+            )
+        )
+        assertFalse(
+            PassRenewalPolicy.isTunnelCollapseErrorLog(
+                "DEBUG[0001] router: process DNS packet: http2: client connection force closed via ClientConn.Close"
+            )
+        )
+        assertFalse(
+            PassRenewalPolicy.isTunnelCollapseErrorLog(
+                "ERROR[0001] dns: exchange failed: connection refused"
             )
         )
         assertEquals(

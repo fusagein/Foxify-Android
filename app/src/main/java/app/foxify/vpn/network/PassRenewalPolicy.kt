@@ -20,6 +20,39 @@ object PassRenewalPolicy {
             logLine.contains("unexpected status: 401", ignoreCase = true)
     }
 
+    fun isTunnelCollapseErrorLog(logLine: String): Boolean {
+        val trimmed = logLine.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("DEBUG[", ignoreCase = true)) {
+            return false
+        }
+        val lower = trimmed.lowercase()
+        if (lower.contains("http2: client connection force closed via clientconn.close")) {
+            return true
+        }
+        if (lower.contains("client connection lost")) {
+            return true
+        }
+        if (lower.contains("connection upload handshake:") &&
+            (lower.contains("eof") || lower.contains("timeout") || lower.contains("reset") || lower.contains("closed"))
+        ) {
+            return true
+        }
+        if (lower.contains("connection download closed:") &&
+            (lower.contains("eof") || lower.contains("reset") || lower.contains("clientconn.close"))
+        ) {
+            return true
+        }
+        if (lower.contains("router: process dns packet") &&
+            (lower.contains("clientconn.close") ||
+                lower.contains("context deadline exceeded") ||
+                lower.contains("i/o timeout") ||
+                lower.contains("eof"))
+        ) {
+            return true
+        }
+        return false
+    }
+
     fun computeRetryBackoffSeconds(failureCount: Int, error: Throwable): Long {
         if (error is GuardianHttpException && error.statusCode == 429) {
             return (error.retryAfterSec ?: 60L).coerceIn(60L, 600L)

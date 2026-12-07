@@ -7,7 +7,7 @@
 Native **Kotlin + Jetpack Compose** Android client compatible with **Mozilla's Firefox Built-in VPN (HTTP/2 CONNECT)** infrastructure (`FxA` + `Guardian` + `Remote Settings` + `Android VpnService`).
 
 - **Package ID:** `com.foxify.vpn`
-- **Current Version:** `1.0.0` (`versionCode = 3`)
+- **Current Version:** `1.0.0` (`versionCode = 4`)
 - **Min / Target SDK:** Android 7.0 (API 24) / Android 15 (API 35)
 - **ABIs:** `arm64-v8a`, `armeabi-v7a`, `x86_64`
 

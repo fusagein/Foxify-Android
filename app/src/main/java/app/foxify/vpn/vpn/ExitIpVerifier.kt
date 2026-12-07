@@ -48,12 +48,13 @@ class ExitIpVerifier {
      */
     suspend fun verifyTunnelConnectivity(
         loopbackPort: Int,
-        loopbackPassword: String
+        loopbackPassword: String,
+        timeoutSec: Long = 8L
     ): VerificationResult = withContext(Dispatchers.IO) {
         if (loopbackPort !in 1024..65535 || loopbackPassword.isBlank()) {
             return@withContext VerificationResult(false, "Invalid loopback probe configuration")
         }
-        val tunnelClient = buildLoopbackTunnelClient(loopbackPort, loopbackPassword, timeoutSec = 10L)
+        val tunnelClient = buildLoopbackTunnelClient(loopbackPort, loopbackPassword, timeoutSec = timeoutSec.coerceIn(3L, 15L))
         val probeUrls = listOf(
             "https://cp.cloudflare.com/generate_204",
             "https://connectivitycheck.gstatic.com/generate_204",

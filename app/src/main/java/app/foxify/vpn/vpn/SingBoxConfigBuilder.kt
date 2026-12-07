@@ -136,6 +136,12 @@ object SingBoxConfigBuilder {
                 })
                 put("final", finalDnsTag)
                 put("disable_cache", false)
+                put("cache_capacity", 4096)
+                put("timeout", "6s")
+                put("optimistic", buildJsonObject {
+                    put("enabled", true)
+                    put("timeout", "1h")
+                })
                 if (settings.ipMode.dnsStrategy.isNotEmpty()) {
                     put("strategy", settings.ipMode.dnsStrategy)
                 }
@@ -197,8 +203,13 @@ object SingBoxConfigBuilder {
                     put("server", candidate.host)
                     put("server_port", candidate.port)
                     put("domain_resolver", proxyDomainResolver)
+                    put("connect_timeout", "12s")
+                    put("tcp_keep_alive", "25s")
+                    put("tcp_keep_alive_interval", "10s")
                     put("version", 2)
                     put("disable_version_fallback", true)
+                    put("keep_alive_period", "20s")
+                    put("idle_timeout", "10s")
                     put("dynamic_bearer_token", true)
                     put("headers", buildJsonObject {
                         put("Proxy-Authorization", "Bearer $proxyPassJwt")

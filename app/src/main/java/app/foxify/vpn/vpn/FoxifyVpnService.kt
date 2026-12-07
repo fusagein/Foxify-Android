@@ -100,12 +100,26 @@ class FoxifyVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectJob: Job? = null
     private var renewalJob: Job? = null
+    private var watchdogJob: Job? = null
 
     private var commandServer: CommandServer? = null
     private var statusClient: CommandClient? = null
     private val openTunDescriptors = mutableListOf<ParcelFileDescriptor>()
     private val urgentRenewalRequested = AtomicBoolean(false)
+    private val urgentRecoveryRequested = AtomicBoolean(false)
+    private val recoveryInProgress = AtomicBoolean(false)
     private val activeSessionId = AtomicLong(0L)
+    @Volatile
+    private var activeCandidate: ProxyCandidate? = null
+    @Volatile
+    private var activeLoopbackPort: Int = 0
+    @Volatile
+    private var activeLoopbackSecret: String = ""
+    @Volatile
+    private var activePassToken: String = ""
+    @Volatile
+    private var activePassExpiresAtSec: Long = 0L
+    private val recentCollapseTimesMs = ArrayDeque<Long>()
     private var idleReceiverRegistered = false
 
     private val appContainer by lazy { (application as FoxifyApplication).container }
@@ -177,6 +191,10 @@ class FoxifyVpnService : VpnService() {
 
         connectJob?.cancel()
         renewalJob?.cancel()
+        watchdogJob?.cancel()
+        urgentRecoveryRequested.set(false)
+        recoveryInProgress.set(false)
+        synchronized(recentCollapseTimesMs) { recentCollapseTimesMs.clear() }
         VpnRuntimeBus.updateSnapshot {
             TrafficSnapshot(state = VpnConnectionState.CONNECTING)
         }
@@ -194,6 +212,8 @@ class FoxifyVpnService : VpnService() {
                     "Requesting Mozilla Guardian HTTP/2 CONNECT proxy pass…"
                 )
                 val initialPass = appContainer.guardianClient.obtainProxyPass()
+                activePassToken = initialPass.token
+                activePassExpiresAtSec = initialPass.expiresAtEpochSec
                 Libbox.setBearerToken(initialPass.token)
 
                 appContainer.store.appendLog(
@@ -230,6 +250,9 @@ class FoxifyVpnService : VpnService() {
 
                 val connectedAt = System.currentTimeMillis()
                 activeSessionId.set(connectedAt)
+                activeCandidate = chosenCandidate
+                activeLoopbackPort = probeCreds.first
+                activeLoopbackSecret = probeCreds.second
                 VpnRuntimeBus.setLoopbackCredentials(probeCreds.first, probeCreds.second)
                 appContainer.usageTracker.resetSessionBaseline()
 
@@ -256,6 +279,7 @@ class FoxifyVpnService : VpnService() {
 
                 startStatusTelemetryClient()
                 startPassRenewalLoop(initialExpiresAtSec = initialPass.expiresAtEpochSec)
+                startConnectionWatchdog()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
@@ -415,6 +439,8 @@ class FoxifyVpnService : VpnService() {
 
                 try {
                     val freshPass = appContainer.guardianClient.obtainProxyPass()
+                    activePassToken = freshPass.token
+                    activePassExpiresAtSec = freshPass.expiresAtEpochSec
                     Libbox.setBearerToken(freshPass.token)
                     currentExpirySec = freshPass.expiresAtEpochSec
                     consecutiveFailures = 0
@@ -445,6 +471,185 @@ class FoxifyVpnService : VpnService() {
                 }
             }
         }
+    }
+
+    private fun startConnectionWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = serviceScope.launch {
+            var lastRecoveryAtMs = 0L
+            var lastBytesCheckAtMs = System.currentTimeMillis()
+            var lastUpBytes = 0L
+            var lastDownBytes = 0L
+            var unidirectionalStallChecks = 0
+
+            while (isActive) {
+                delay(1000L)
+                val snap = VpnRuntimeBus.snapshot.value
+                if (snap.state != VpnConnectionState.CONNECTED) {
+                    continue
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val singleErrorAgedOut = synchronized(recentCollapseTimesMs) {
+                    while (recentCollapseTimesMs.isNotEmpty() && nowMs - recentCollapseTimesMs.first() > 20_000L) {
+                        recentCollapseTimesMs.removeFirst()
+                    }
+                    recentCollapseTimesMs.size == 1 && (nowMs - recentCollapseTimesMs.first() >= 8_000L)
+                }
+
+                if (nowMs - lastBytesCheckAtMs >= 15_000L) {
+                    val upDelta = (snap.sessionUplinkBytes - lastUpBytes).coerceAtLeast(0L)
+                    val downDelta = (snap.sessionDownlinkBytes - lastDownBytes).coerceAtLeast(0L)
+                    if (upDelta > 12_288L && downDelta == 0L) {
+                        unidirectionalStallChecks++
+                    } else {
+                        unidirectionalStallChecks = 0
+                    }
+                    lastUpBytes = snap.sessionUplinkBytes
+                    lastDownBytes = snap.sessionDownlinkBytes
+                    lastBytesCheckAtMs = nowMs
+                }
+
+                val triggered = urgentRecoveryRequested.getAndSet(false) ||
+                    singleErrorAgedOut ||
+                    unidirectionalStallChecks >= 2
+
+                if (!triggered) continue
+                if (nowMs - lastRecoveryAtMs < 12_000L) continue
+                if (!recoveryInProgress.compareAndSet(false, true)) continue
+
+                try {
+                    lastRecoveryAtMs = System.currentTimeMillis()
+                    unidirectionalStallChecks = 0
+                    recoverActiveTunnel()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } finally {
+                    recoveryInProgress.set(false)
+                }
+            }
+        }
+    }
+
+    private suspend fun recoverActiveTunnel() {
+        val srv = commandServer ?: return
+        val currentCandidate = activeCandidate ?: return
+        val currentPort = activeLoopbackPort
+        val currentSecret = activeLoopbackSecret
+
+        appContainer.store.appendLog(
+            LogLevel.WARN,
+            "RECOVERY",
+            "Detected mid-session HTTP/2 connection loss; resetting upstream HTTP/2 session…"
+        )
+
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (activePassToken.isBlank() || activePassExpiresAtSec - nowSec <= 120L || urgentRenewalRequested.getAndSet(false)) {
+            try {
+                val freshPass = appContainer.guardianClient.obtainProxyPass()
+                activePassToken = freshPass.token
+                activePassExpiresAtSec = freshPass.expiresAtEpochSec
+                Libbox.setBearerToken(freshPass.token)
+            } catch (fatal: AccountSessionExpiredException) {
+                disconnectInternal(userInitiated = false, errorMessage = fatal.message)
+                return
+            } catch (fatal: GuardianAuthException) {
+                disconnectInternal(userInitiated = false, errorMessage = fatal.message)
+                return
+            } catch (_: Throwable) {
+                // Proceed with existing pass if renewal momentarily fails before reset
+            }
+        }
+
+        runCatching { srv.resetNetwork() }
+        delay(500L)
+
+        if (currentPort in 1024..65535 && currentSecret.isNotBlank()) {
+            val fastCheck = appContainer.exitIpVerifier.verifyTunnelConnectivity(
+                loopbackPort = currentPort,
+                loopbackPassword = currentSecret,
+                timeoutSec = 6L
+            )
+            if (fastCheck.ok) {
+                synchronized(recentCollapseTimesMs) { recentCollapseTimesMs.clear() }
+                appContainer.store.appendLog(
+                    LogLevel.SUCCESS,
+                    "RECOVERY",
+                    "Recovered HTTP/2 session seamlessly on ${currentCandidate.host} (${fastCheck.detail})"
+                )
+                return
+            }
+            appContainer.store.appendLog(
+                LogLevel.WARN,
+                "RECOVERY",
+                "In-place HTTP/2 reset did not restore traffic (${fastCheck.detail}); switching edge server…"
+            )
+        }
+
+        val settings = appContainer.store.settings.value
+        val ranked = try {
+            appContainer.directoryRepo.pickRankedCandidates(settings.selectedLocationId)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val orderedCandidates = buildList {
+            for (c in ranked) {
+                if (!c.host.equals(currentCandidate.host, ignoreCase = true)) {
+                    add(c)
+                }
+            }
+            add(currentCandidate)
+        }.take(if (settings.tryAlternateServers) EdgeFallback.MAX_FALLBACK_ATTEMPTS else 1)
+
+        var lastFailDetail = "All recovery attempts failed"
+        for ((idx, candidate) in orderedCandidates.withIndex()) {
+            if (VpnRuntimeBus.snapshot.value.state != VpnConnectionState.CONNECTED) return
+            promoteToForeground(
+                statusText = "Reconnecting (${idx + 1}/${orderedCandidates.size}) · ${candidate.cityName}…",
+                connected = true
+            )
+            val result = try {
+                tryStartCandidate(
+                    candidate = candidate,
+                    passToken = activePassToken,
+                    attemptNum = idx + 1,
+                    totalAttempts = orderedCandidates.size
+                )
+            } catch (e: Throwable) {
+                lastFailDetail = e.message ?: e.javaClass.simpleName
+                null
+            }
+            if (result != null) {
+                activeCandidate = candidate
+                activeLoopbackPort = result.first
+                activeLoopbackSecret = result.second
+                VpnRuntimeBus.setLoopbackCredentials(result.first, result.second)
+                synchronized(recentCollapseTimesMs) { recentCollapseTimesMs.clear() }
+
+                val locLabel = formatLocationLabel(candidate.countryName, candidate.cityName)
+                VpnRuntimeBus.updateSnapshot { prev ->
+                    if (prev.state != VpnConnectionState.CONNECTED) prev
+                    else prev.copy(activeCandidate = candidate, lastError = null)
+                }
+                promoteToForeground(statusText = "Connected · $locLabel", connected = true)
+                appContainer.store.appendLog(
+                    LogLevel.SUCCESS,
+                    "RECOVERY",
+                    "Failover succeeded -> $locLabel (${candidate.host}:${candidate.port})"
+                )
+                return
+            }
+        }
+
+        appContainer.store.appendLog(
+            LogLevel.ERROR,
+            "RECOVERY",
+            "Automatic tunnel recovery failed: $lastFailDetail"
+        )
+        disconnectInternal(
+            userInitiated = false,
+            errorMessage = "Connection lost and recovery failed ($lastFailDetail)"
+        )
     }
 
     private fun ensureCommandServerStarted() {
@@ -510,13 +715,31 @@ class FoxifyVpnService : VpnService() {
 
             override fun writeLogs(messageList: LogIterator?) {
                 val iter = messageList ?: return
-                val isConnecting = VpnRuntimeBus.snapshot.value.state == VpnConnectionState.CONNECTING
+                val currentState = VpnRuntimeBus.snapshot.value.state
+                val isConnecting = currentState == VpnConnectionState.CONNECTING
+                val isConnected = currentState == VpnConnectionState.CONNECTED
                 while (iter.hasNext()) {
                     val entry = iter.next() ?: continue
                     val line = stripAnsi(entry.message.orEmpty()).trim()
                     if (line.isEmpty()) continue
                     if (PassRenewalPolicy.isProxyAuthRejectedLog(line)) {
                         urgentRenewalRequested.set(true)
+                        if (isConnected) {
+                            urgentRecoveryRequested.set(true)
+                        }
+                    }
+                    if (isConnected && !recoveryInProgress.get() && PassRenewalPolicy.isTunnelCollapseErrorLog(line)) {
+                        val nowMs = System.currentTimeMillis()
+                        val shouldRecoverNow = synchronized(recentCollapseTimesMs) {
+                            while (recentCollapseTimesMs.isNotEmpty() && nowMs - recentCollapseTimesMs.first() > 20_000L) {
+                                recentCollapseTimesMs.removeFirst()
+                            }
+                            recentCollapseTimesMs.addLast(nowMs)
+                            recentCollapseTimesMs.size >= 2
+                        }
+                        if (shouldRecoverNow) {
+                            urgentRecoveryRequested.set(true)
+                        }
                     }
                     // sing-box log.Level: 0=PANIC, 1=FATAL, 2=ERROR, 3=WARN, 4=INFO, 5=DEBUG, 6=TRACE
                     val isDebugLine = line.startsWith("DEBUG[", ignoreCase = true) || entry.level >= 5
@@ -595,6 +818,16 @@ class FoxifyVpnService : VpnService() {
         connectJob = null
         renewalJob?.cancel()
         renewalJob = null
+        watchdogJob?.cancel()
+        watchdogJob = null
+        urgentRecoveryRequested.set(false)
+        recoveryInProgress.set(false)
+        activeCandidate = null
+        activeLoopbackPort = 0
+        activeLoopbackSecret = ""
+        activePassToken = ""
+        activePassExpiresAtSec = 0L
+        synchronized(recentCollapseTimesMs) { recentCollapseTimesMs.clear() }
         activeSessionId.set(0L)
 
         VpnRuntimeBus.updateSnapshot { prev ->

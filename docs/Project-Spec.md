@@ -2,7 +2,7 @@
 
 - **نام پروژه:** Foxify Android
 - **شناسه بسته (Application ID):** `com.foxify.vpn`
-- **نسخه فعلی:** `1.0.0` (`versionCode = 3`)
+- **نسخه فعلی:** `1.0.0` (`versionCode = 4`)
 - **پشته فناوری رابط کاربری:** **Native Android — Kotlin 2.1.0 + Jetpack Compose (Material 3 سفارشی‌شده)** (به همراه `WebView` اختصاصی فقط برای ورود با مرورگر `WebChannel` و حل چالش تعاملی ضد ربات Fastly)
 - **حداقل نسخه اندروید:** `minSdk = 24` (Android 7.0) · **نسخه هدف:** `targetSdk = 35` / `compileSdk = 35` (Android 15)
 - **معماری‌های پردازنده در APK:** `arm64-v8a`، `armeabi-v7a`، `x86_64`
