@@ -310,7 +310,7 @@ class FoxifyUnitTests {
                 "ERROR[0002] outbound/http[proxy-out]: i/o timeout"
             )
         )
-        assertTrue(
+        assertFalse(
             PassRenewalPolicy.isTunnelCollapseErrorLog(
                 "ERROR[0268] [1240342544 0ms] connection: report handshake success: go: connection reset by peer: connection reset by peer"
             )

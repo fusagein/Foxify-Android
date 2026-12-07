@@ -1,5 +1,17 @@
 # Foxify Android — تاریخچه تغییرات (Changelog)
 
+## [1.0.0] (`com.foxify.vpn`, build 9) — 2026-12-07
+
+### رفع حلقه خودتخریب `resetNetwork()` در `FoxifyVpnService` و `PassRenewalPolicy`
+- **جداسازی کامل خطاهای ریست سوکت محلی اپلیکیشن‌ها از فروپاشی تونل HTTP/2 (`PassRenewalPolicy.kt`):**
+  - بررسی دقیق کد `sing-tun` (`stack_go_tcp_input.go` / `stack_go_conn.go`) و `route/conn.go` نشان داد خطای `connection: report handshake success: go: connection reset by peer` فقط به معنای بستن/لغو تک‌سوکت محلی توسط اپلیکیشن اندروید (مانند Happy Eyeballs / پیش‌اتصال مرورگر) است و نشانه‌ای از قطع نشست HTTP/2 نیست. تطبیق اشتباه این خطا در بیلد ۸ باعث می‌شد هر ۱۲–۱۹ ثانیه `commandServer.resetNetwork()` فراخوانی شود و تمام اتصالات فعال کاربر (`connectionManager.CloseAll()`) قطع شوند. این الگو صریحاً از `isTunnelCollapseErrorLog` مستثنی شد.
+- **راستی‌آزمایی واقعی پیش از بازنشانی تونل (`FoxifyVpnService.kt`):**
+  - در `startConnectionWatchdog()` پیش از اجرای `recoverActiveTunnel()` و `commandServer.resetNetwork()` (به‌جز خطای `401`)، ابتدا پروب واقعی `verifyTunnelConnectivity` اجرا می‌شود؛ در صورت برقراری ترافیک (`HTTP 200`) نشست HTTP/2 سالم حفظ شده و اتصالات فعال قطع نمی‌شوند.
+- **تست و نسخه (`FoxifyUnitTests.kt`, `app/build.gradle.kts`):**
+  - افزودن آزمون صریح برای عدم تحریک بازیابی روی `connection: report handshake success: go: connection reset by peer` (۱۶ از ۱۶ پاس شده) و ارتقای `versionCode = 9` با حفظ کلید امضای دائمی.
+
+---
+
 ## [1.0.0] (`com.foxify.vpn`, build 8) — 2026-12-07
 
 ### ارتقای هسته شبکه `sing-box` / `sing-tun` (رفع ریشه‌ای `connection: report handshake success: go: connection reset by peer` و کندی/انجماد پس از اتصال)

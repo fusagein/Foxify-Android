@@ -541,15 +541,22 @@ class FoxifyVpnService : VpnService() {
                 }
 
                 val reactiveProbeRequested = gatewayVerificationRequested.getAndSet(false)
+                val recoveryHintRequested = urgentRecoveryRequested.getAndSet(false) ||
+                    singleErrorAgedOut ||
+                    unidirectionalStallChecks >= 2
                 val periodicProbeDue = (nowMs - lastActiveProbeAtMs) >= 30_000L
-                var gatewayCheckFailed = false
-                if ((reactiveProbeRequested || periodicProbeDue) &&
+                val authRejected = urgentRenewalRequested.get()
+                var probeConfirmedBroken = false
+
+                if ((reactiveProbeRequested || recoveryHintRequested || periodicProbeDue) &&
+                    !authRejected &&
                     currentPortInWatchdog() in 1024..65535 &&
                     activeLoopbackSecret.isNotBlank()
                 ) {
                     lastActiveProbeAtMs = nowMs
                     if (!hasPhysicalInternetNetwork()) {
                         consecutiveProbeFailures = 0
+                        synchronized(recentCollapseTimesMs) { recentCollapseTimesMs.clear() }
                     } else {
                         val gwCheck = appContainer.exitIpVerifier.verifyTunnelConnectivity(
                             loopbackPort = activeLoopbackPort,
@@ -558,10 +565,12 @@ class FoxifyVpnService : VpnService() {
                         )
                         if (gwCheck.ok) {
                             consecutiveProbeFailures = 0
+                            unidirectionalStallChecks = 0
+                            synchronized(recentCollapseTimesMs) { recentCollapseTimesMs.clear() }
                             synchronized(recentGatewayErrorTimesMs) { recentGatewayErrorTimesMs.clear() }
-                        } else if (reactiveProbeRequested) {
+                        } else if (reactiveProbeRequested || recoveryHintRequested) {
                             consecutiveProbeFailures++
-                            gatewayCheckFailed = true
+                            probeConfirmedBroken = true
                         } else {
                             consecutiveProbeFailures++
                             appContainer.store.appendLog(
@@ -573,11 +582,9 @@ class FoxifyVpnService : VpnService() {
                     }
                 }
 
-                val triggered = urgentRecoveryRequested.getAndSet(false) ||
-                    gatewayCheckFailed ||
-                    consecutiveProbeFailures >= 2 ||
-                    singleErrorAgedOut ||
-                    unidirectionalStallChecks >= 2
+                val triggered = authRejected ||
+                    probeConfirmedBroken ||
+                    consecutiveProbeFailures >= 2
 
                 if (!triggered) continue
                 if (nowMs - lastRecoveryAtMs < 12_000L) continue

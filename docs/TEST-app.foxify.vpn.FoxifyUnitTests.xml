@@ -1,22 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="app.foxify.vpn.FoxifyUnitTests" tests="16" skipped="0" failures="0" errors="0" timestamp="2026-12-07T21:25:00" hostname="e2b.local" time="0.833">
+<testsuite name="app.foxify.vpn.FoxifyUnitTests" tests="16" skipped="0" failures="0" errors="0" timestamp="2026-12-07T22:14:06" hostname="e2b.local" time="1.172">
   <properties/>
-  <testcase name="fxaCrypto_extractsJwtExpiryClaimSafely" classname="app.foxify.vpn.FoxifyUnitTests" time="0.141"/>
-  <testcase name="tablerIcons_parseAllUpstreamVectorPathsCleanly" classname="app.foxify.vpn.FoxifyUnitTests" time="0.085"/>
-  <testcase name="serverDirectoryParser_normalizesRecommendedAndSkipsCatchAll" classname="app.foxify.vpn.FoxifyUnitTests" time="0.032"/>
-  <testcase name="singBoxConfigBuilder_buildsValidHttp2ConnectAndTlsFragmentConfig" classname="app.foxify.vpn.FoxifyUnitTests" time="0.031"/>
-  <testcase name="logSanitizer_redactsTokensJwtsHexAndEmails" classname="app.foxify.vpn.FoxifyUnitTests" time="0.016"/>
-  <testcase name="dnsWireFallback_parsesQueryAndBuildsValidAResponse" classname="app.foxify.vpn.FoxifyUnitTests" time="0.012"/>
-  <testcase name="controlPlaneCookieJar_andPinnedDns_maintainSessionConsistency" classname="app.foxify.vpn.FoxifyUnitTests" time="0.059"/>
-  <testcase name="fxaCrypto_derivesDeterministicAuthPwAndHawkHeader" classname="app.foxify.vpn.FoxifyUnitTests" time="0.177"/>
-  <testcase name="vpnServiceHelpers_stripAnsiAndDetectTlsResetFailures" classname="app.foxify.vpn.FoxifyUnitTests" time="0.021"/>
-  <testcase name="i18nStrings_areConciseAndHaveZeroTrailingPeriods" classname="app.foxify.vpn.FoxifyUnitTests" time="0.027"/>
-  <testcase name="fastlyChallengeSolver_parsesInitAndSolvesSha256Pow" classname="app.foxify.vpn.FoxifyUnitTests" time="0.036"/>
-  <testcase name="usageTracker_accumulatesSessionDeltasWithoutDoubleCounting" classname="app.foxify.vpn.FoxifyUnitTests" time="0.042"/>
-  <testcase name="exitIpVerifier_reportsClearDetailOnInvalidLoopbackConfig" classname="app.foxify.vpn.FoxifyUnitTests" time="0.117"/>
-  <testcase name="browserOAuthUrl_andSameOriginWarmupUrls_avoidRedirectsAndEnableGoogleSignIn" classname="app.foxify.vpn.FoxifyUnitTests" time="0.006"/>
-  <testcase name="dnsWireFallback_validatesPublicAddressesAndEdgeHostsConfig" classname="app.foxify.vpn.FoxifyUnitTests" time="0.004"/>
-  <testcase name="edgeFallback_andPassRenewal_enforceBoundsAnd401Detection" classname="app.foxify.vpn.FoxifyUnitTests" time="0.008"/>
+  <testcase name="fxaCrypto_extractsJwtExpiryClaimSafely" classname="app.foxify.vpn.FoxifyUnitTests" time="0.157"/>
+  <testcase name="tablerIcons_parseAllUpstreamVectorPathsCleanly" classname="app.foxify.vpn.FoxifyUnitTests" time="0.095"/>
+  <testcase name="serverDirectoryParser_normalizesRecommendedAndSkipsCatchAll" classname="app.foxify.vpn.FoxifyUnitTests" time="0.043"/>
+  <testcase name="singBoxConfigBuilder_buildsValidHttp2ConnectAndTlsFragmentConfig" classname="app.foxify.vpn.FoxifyUnitTests" time="0.027"/>
+  <testcase name="logSanitizer_redactsTokensJwtsHexAndEmails" classname="app.foxify.vpn.FoxifyUnitTests" time="0.024"/>
+  <testcase name="dnsWireFallback_parsesQueryAndBuildsValidAResponse" classname="app.foxify.vpn.FoxifyUnitTests" time="0.003"/>
+  <testcase name="controlPlaneCookieJar_andPinnedDns_maintainSessionConsistency" classname="app.foxify.vpn.FoxifyUnitTests" time="0.108"/>
+  <testcase name="fxaCrypto_derivesDeterministicAuthPwAndHawkHeader" classname="app.foxify.vpn.FoxifyUnitTests" time="0.156"/>
+  <testcase name="vpnServiceHelpers_stripAnsiAndDetectTlsResetFailures" classname="app.foxify.vpn.FoxifyUnitTests" time="0.018"/>
+  <testcase name="i18nStrings_areConciseAndHaveZeroTrailingPeriods" classname="app.foxify.vpn.FoxifyUnitTests" time="0.024"/>
+  <testcase name="fastlyChallengeSolver_parsesInitAndSolvesSha256Pow" classname="app.foxify.vpn.FoxifyUnitTests" time="0.066"/>
+  <testcase name="usageTracker_accumulatesSessionDeltasWithoutDoubleCounting" classname="app.foxify.vpn.FoxifyUnitTests" time="0.076"/>
+  <testcase name="exitIpVerifier_reportsClearDetailOnInvalidLoopbackConfig" classname="app.foxify.vpn.FoxifyUnitTests" time="0.289"/>
+  <testcase name="browserOAuthUrl_andSameOriginWarmupUrls_avoidRedirectsAndEnableGoogleSignIn" classname="app.foxify.vpn.FoxifyUnitTests" time="0.03"/>
+  <testcase name="dnsWireFallback_validatesPublicAddressesAndEdgeHostsConfig" classname="app.foxify.vpn.FoxifyUnitTests" time="0.005"/>
+  <testcase name="edgeFallback_andPassRenewal_enforceBoundsAnd401Detection" classname="app.foxify.vpn.FoxifyUnitTests" time="0.021"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

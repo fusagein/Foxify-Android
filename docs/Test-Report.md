@@ -1,9 +1,9 @@
 # Foxify Android — گزارش تست و راستی‌آزمایی (Test & Verification Report)
 
 - **شناسه بسته (`applicationId`):** `com.foxify.vpn`
-- **نسخه مورد بررسی:** `1.0.0` (`versionCode = 8`)
+- **نسخه مورد بررسی:** `1.0.0` (`versionCode = 9`)
 - **تاریخ اجرا:** `2026-12-07`
-- **فایل خروجی بررسی‌شده:** `Foxify.apk` (`SHA-256: 4d9e9b7f2d87525b941b09bdfc1112d77a7e3e0cee190427988c4ed612b87db7`, `46,920,986 bytes`)
+- **فایل خروجی بررسی‌شده:** `Foxify.apk` (`SHA-256: 1e99c0ac687414289c7fd6945db1a0595aa9f6a1b6586ac910ce1c4187c8dba8`, `46,921,014 bytes`)
 
 ---
 
@@ -20,7 +20,7 @@
 3. `logSanitizer_redactsTokensJwtsHexAndEmails`: حذف کامل توکن‌های `Bearer`، رشته‌های JWT، کلیدهای هگز ۶۴ کاراکتری و ماسک کردن ایمیل کاربران.
 4. `singBoxConfigBuilder_buildsValidHttp2ConnectAndTlsFragmentConfig`: صحت تولید پیکربندی JSON هسته برای `HTTP/2 CONNECT` (با پنجره‌های جریان `16 MB` / `32 MB`، `max_concurrent_streams: 32`، `idle_timeout: 30s`، اثرانگشت `utls: chrome`، `fragment_fallback_delay: 300ms`، رد UDP و `override_port: 443` برای FCM)، مقادیر پیش‌فرض `IPv4_ONLY` / `MTU 1280` / `GOOGLE` و رد شدن نشانی ناامن `http://` در DoH سفارشی.
 5. `serverDirectoryParser_normalizesRecommendedAndSkipsCatchAll`: پارس ساختار Remote Settings موزیلا و حذف سرورهای تکراری.
-6. `edgeFallback_andPassRenewal_enforceBoundsAnd401Detection`: محدودیت حداکثر ۳ تلاش در اتصال اولیه، تشخیص `401`/`429`، خطاهای فروپاشی `i/o timeout`، خطاهای `connection: report handshake success: go: connection reset by peer`، `go: write tun`/`go: read tun` و تشخیص خطاهای درگاه `502`/`503`/`504` (`isUpstreamGatewayErrorLog`).
+6. `edgeFallback_andPassRenewal_enforceBoundsAnd401Detection`: محدودیت حداکثر ۳ تلاش در اتصال اولیه، تشخیص `401`/`429`، خطاهای فروپاشی `i/o timeout`، مستثنی کردن ریست تک‌سوکت محلی (`connection: report handshake success: go: connection reset by peer`)، تشخیص خطاهای مهندسی TUN (`go: write tun`/`go: read tun`) و تشخیص خطاهای درگاه `502`/`503`/`504` (`isUpstreamGatewayErrorLog`).
 7. `usageTracker_accumulatesSessionDeltasWithoutDoubleCounting`: ثبت دقیق تفاضل بایت‌های مصرفی در نشست‌های متوالی.
 8. `i18nStrings_areConciseAndHaveZeroTrailingPeriods`: بررسی خودکار تمامی رشته‌های فارسی و انگلیسی برای اطمینان از کوتاه بودن، حداکثر ۵۲ کاراکتر و نداشتن نقطه پایانی.
 9. `tablerIcons_parseAllUpstreamVectorPathsCleanly`: پارس و ساخت بدون خطای تمامی ۳۵ آیکون برداری اورجینال `@tabler/icons` (`24x24` شامل `brand-google`).
@@ -35,4 +35,4 @@
 ### ۱.۳ بررسی سلامت APK نهایی (`R8` + `apksigner`)
 - کامپایل نسخه Release با `OpenJDK 17.0.21.1` و `Android SDK Platform 35` و بهینه‌سازی با `R8` (`minifyReleaseWithR8` + `shrinkReleaseRes`) همراه با نگهداری `@JavascriptInterface` برای پل‌های `WebChannel` و `FoxifyFetchBridge` با موفقیت کامل انجام شد (`BUILD SUCCESSFUL`).
 - امضای دیجیتال فایل `Foxify.apk` با `apksigner verify --verbose` تأیید شد (**APK Signature Scheme v2 = true** و **v3 = true**، گواهی ثابت `df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`).
-- شناسه بسته `com.foxify.vpn`، نسخه `1.0.0` (`versionCode = 8`)، `targetSdkVersion = 35` و `minSdkVersion = 24` در پیکربندی بیلد و خروجی نهایی تأیید شد.
+- شناسه بسته `com.foxify.vpn`، نسخه `1.0.0` (`versionCode = 9`)، `targetSdkVersion = 35` و `minSdkVersion = 24` در پیکربندی بیلد و خروجی نهایی تأیید شد.

@@ -26,15 +26,20 @@ object PassRenewalPolicy {
             return false
         }
         val lower = trimmed.lowercase()
+        // Per-connection local TCP RST during TUN handshake (e.g. app/Happy-Eyeballs socket cancel)
+        // is NOT a tunnel-wide HTTP/2 failure and must never trigger commandServer.resetNetwork().
+        if (lower.contains("connection: report handshake success:") ||
+            lower.contains("go: connection reset by peer")
+        ) {
+            return false
+        }
         if (lower.contains("http2: client connection force closed via clientconn.close") ||
             lower.contains("client connection lost") ||
             lower.contains("received goaway")
         ) {
             return true
         }
-        if (lower.contains("connection: report handshake success:") ||
-            lower.contains("go: connection reset by peer") ||
-            lower.contains("go: write tun") ||
+        if (lower.contains("go: write tun") ||
             lower.contains("go: read tun") ||
             lower.contains("go: engine read") ||
             lower.contains("go: engine wait") ||
