@@ -1,6 +1,7 @@
 package app.foxify.vpn
 
 import app.foxify.vpn.data.UsageTracker
+import app.foxify.vpn.model.AccountSession
 import app.foxify.vpn.model.AppLanguage
 import app.foxify.vpn.model.DnsPreset
 import app.foxify.vpn.model.FoxifySettings
@@ -569,11 +570,37 @@ class FoxifyUnitTests {
         val pkce = FxACrypto.generatePkcePair()
         val authUrl = FirefoxAccountsClient.buildBrowserAuthUrl(pkce)
         assertTrue(authUrl.startsWith("https://accounts.firefox.com/authorization?"))
-        assertTrue(authUrl.contains("client_id=5882386c6d801776"))
-        assertTrue(authUrl.contains("context=oauth_webchannel_v1"))
+        assertTrue(authUrl.contains("client_id=a2270f727f45f648"))
+        assertTrue(
+            authUrl.contains(
+                "redirect_uri=https%3A%2F%2Faccounts.firefox.com%2Foauth%2Fsuccess%2Fa2270f727f45f648"
+            )
+        )
+        assertTrue(authUrl.contains("response_type=code"))
+        assertTrue(authUrl.contains("access_type=offline"))
         assertTrue(authUrl.contains("code_challenge_method=S256"))
         assertTrue(authUrl.contains("state=${pkce.state}"))
         assertTrue(authUrl.contains("apps%2Fvpn"))
         assertFalse("service=sync hides Continue with Google", authUrl.contains("service=sync"))
+        assertFalse("urn: redirect causes FxA Bad Request", authUrl.contains("urn%3A"))
+        assertFalse("oauth_webchannel_v1 is not needed for a2270f727f45f648", authUrl.contains("oauth_webchannel_v1"))
+
+        // Verify WebView fetch host rewrite avoids api.accounts.firefox.com Chrome-UA 406 block
+        assertEquals(
+            "https://oauth.accounts.firefox.com/v1/account/login?keys=false",
+            FastlyChallengeSolver.webViewSafeUrl("https://api.accounts.firefox.com/v1/account/login?keys=false")
+        )
+        assertEquals(
+            "https://vpn.mozilla.org/api/v1/fpn/token",
+            FastlyChallengeSolver.webViewSafeUrl("https://vpn.mozilla.org/api/v1/fpn/token")
+        )
+
+        // Verify AccountSession backward compatibility with legacy sessions missing oauthClientId
+        val legacyJson = """{"email":"a@b.com","uid":"u1","accessToken":"at","refreshToken":"rt","expiresAtEpochSec":12345}"""
+        val legacySession = json.decodeFromString<AccountSession>(legacyJson)
+        assertEquals("5882386c6d801776", legacySession.oauthClientId)
+        val modernJson = """{"email":"a@b.com","uid":"u1","accessToken":"at","refreshToken":"rt","expiresAtEpochSec":12345,"oauthClientId":"a2270f727f45f648"}"""
+        val modernSession = json.decodeFromString<AccountSession>(modernJson)
+        assertEquals("a2270f727f45f648", modernSession.oauthClientId)
     }
 }

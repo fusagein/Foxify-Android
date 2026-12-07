@@ -87,6 +87,13 @@ class FastlyChallengeSolver(
             "accounts.firefox.com"
         )
 
+        private val WEBVIEW_PREFER_HOSTS = setOf(
+            "vpn.mozilla.org",
+            "oauth.accounts.firefox.com",
+            "profile.accounts.firefox.com",
+            "accounts.firefox.com"
+        )
+
         /**
          * Returns a lightweight, zero-redirect, same-origin endpoint on the given Mozilla host.
          * Critical for `vpn.mozilla.org`, where `/` returns `301 -> www.mozilla.org/products/vpn/`
@@ -98,6 +105,20 @@ class FastlyChallengeSolver(
             "api.accounts.firefox.com" -> "https://api.accounts.firefox.com/"
             "profile.accounts.firefox.com" -> "https://profile.accounts.firefox.com/"
             else -> "https://accounts.firefox.com/"
+        }
+
+        /**
+         * Fastly hard-blocks `api.accounts.firefox.com/v1/account/login` for Chrome/WebView UAs
+         * (empty HTTP 406), whereas the sibling `oauth.accounts.firefox.com` serves the identical
+         * FxA auth server build and accepts WebView Chrome UA cleanly.
+         */
+        fun webViewSafeUrl(rawUrl: String): String {
+            val parsed = rawUrl.toHttpUrl()
+            return if (parsed.host.equals("api.accounts.firefox.com", ignoreCase = true)) {
+                parsed.newBuilder().host("oauth.accounts.firefox.com").build().toString()
+            } else {
+                rawUrl
+            }
         }
 
         internal fun isChallengePage(text: String): Boolean =
@@ -251,26 +272,44 @@ class FastlyChallengeSolver(
 
     fun markHostPreferWebView(host: String) {
         val clean = host.trim().lowercase()
-        if (clean.isNotEmpty()) {
+        if (clean.isNotEmpty() && clean != "api.accounts.firefox.com") {
             preferWebViewHosts[clean] = System.currentTimeMillis() + WEBVIEW_PREF_TTL_MS
         }
     }
 
     fun markAllTrustedPreferWebView() {
         val exp = System.currentTimeMillis() + WEBVIEW_PREF_TTL_MS
-        for (h in TRUSTED_HOSTS) {
+        for (h in WEBVIEW_PREFER_HOSTS) {
             preferWebViewHosts[h] = exp
         }
     }
 
     fun shouldPreferWebView(host: String): Boolean {
         val clean = host.trim().lowercase()
+        if (clean == "api.accounts.firefox.com") return false
         val exp = preferWebViewHosts[clean] ?: return false
         if (System.currentTimeMillis() >= exp) {
             preferWebViewHosts.remove(clean)
             return false
         }
         return true
+    }
+
+    /**
+     * Best-effort cleanup of WebView cookies and DOM storage on sign-out so a subsequent
+     * browser / Google sign-in does not silently reuse an old Mozilla or Google session.
+     */
+    suspend fun clearBrowserSession() {
+        runCatching {
+            withContext(Dispatchers.Main) {
+                preferWebViewHosts.clear()
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.removeAllCookies {
+                    runCatching { cookieManager.flush() }
+                    runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+                }
+            }
+        }
     }
 
     suspend fun solveAndInstall(
@@ -349,13 +388,18 @@ class FastlyChallengeSolver(
                 // 3. Native Chromium WebView warmup (same-origin zero-redirect URLs + native Chromium UA)
                 val warmupTargets = listOf(
                     warmupUrlForHost(originUrl.host),
-                    "https://accounts.firefox.com/",
-                    "https://api.accounts.firefox.com/"
+                    "https://oauth.accounts.firefox.com/",
+                    "https://accounts.firefox.com/"
                 ).distinct()
                 controlHttp.cookieJar.importFromWebView(warmupTargets + candidateBases.map { "$it/" })
                 val warmupOutcome = tryWebViewChallengeWarmup(warmupTargets)
                 if (warmupOutcome.cleared) {
-                    markHostPreferWebView(originUrl.host)
+                    val webViewSafeHost = if (originUrl.host == "api.accounts.firefox.com") {
+                        "oauth.accounts.firefox.com"
+                    } else {
+                        originUrl.host
+                    }
+                    markHostPreferWebView(webViewSafeHost)
                     controlHttp.cookieJar.importFromWebView(
                         listOf(
                             "https://firefox.com/",
@@ -393,7 +437,8 @@ class FastlyChallengeSolver(
         method: String,
         url: String,
         jsonBody: String?,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        contentType: String = "application/json"
     ): WebViewFetchResult? = webViewMutex.withLock {
         val parsed = url.toHttpUrl()
         val warmupUrl = warmupUrlForHost(parsed.host)
@@ -499,7 +544,7 @@ class FastlyChallengeSolver(
                                 }
                             }
                             if (jsonBody != null && !has("Content-Type")) {
-                                put("Content-Type", "application/json")
+                                put("Content-Type", contentType)
                             }
                         }.toString()
 

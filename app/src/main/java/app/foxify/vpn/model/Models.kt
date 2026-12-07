@@ -140,7 +140,8 @@ data class AccountSession(
     val uid: String,
     val accessToken: String,
     val refreshToken: String,
-    val expiresAtEpochSec: Long
+    val expiresAtEpochSec: Long,
+    val oauthClientId: String = "5882386c6d801776"
 )
 
 @Serializable

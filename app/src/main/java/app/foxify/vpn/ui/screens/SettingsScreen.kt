@@ -160,20 +160,12 @@ fun SettingsScreen(
                     )
                 }
             } else {
-                // FIX #5: Removed Pass active/unavailable status tags
+                // FIX #5: Removed Pass active/unavailable status tags & warning note
                 if (entitlement != null && entitlement.hasQuotaField && entitlement.maxBytes > 0L) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = "${strings.accountQuotaLabel}: ${FoxifyI18n.formatBytes(entitlement.quotaRemainingBytes)} / ${FoxifyI18n.formatBytes(entitlement.maxBytes)}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-                    )
-                }
-
-                if (entitlement?.statusNote?.isNotBlank() == true && !(entitlement?.hasPassAccess == true)) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = entitlement.statusNote.trimEnd('.'),
-                        style = MaterialTheme.typography.labelSmall.copy(color = FoxifyColors.Warning)
                     )
                 }
 

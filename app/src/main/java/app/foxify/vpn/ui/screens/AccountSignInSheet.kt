@@ -118,15 +118,27 @@ private const val AUTO_CLICK_GOOGLE_JS = """
 (function() {
   if (window.__foxifyGoogleClicked) return;
   if (!/accounts\.firefox\.com$/i.test(window.location.hostname || '')) return;
+  if ((window.location.href || '').indexOf('_fs-ch-') !== -1) return;
+  if ((window.location.pathname || '').indexOf('/oauth/success/') !== -1) return;
+  if ((window.location.pathname || '').indexOf('/post_verify/') !== -1) return;
   function findGoogleButton() {
     var direct = document.querySelector(
-      'button[data-provider="google"], button[name="provider"][value="google"], form[action*="third_party_auth"] button[type="submit"], form[action*="google"] button'
+      'button[data-provider="google"], button[name="provider"][value="google"], form[action*="google"] button'
     );
     if (direct) return direct;
+    var providerInputs = document.querySelectorAll('form input[name="provider"][value="google"]');
+    for (var j = 0; j < providerInputs.length; j++) {
+      var form = providerInputs[j].form;
+      if (form) {
+        var submitBtn = form.querySelector('button[type="submit"], button');
+        if (submitBtn) return submitBtn;
+      }
+    }
     var btns = document.querySelectorAll('button, a[role="button"]');
     for (var i = 0; i < btns.length; i++) {
       var txt = (btns[i].innerText || btns[i].textContent || '').trim().toLowerCase();
-      if (txt.indexOf('continue with google') !== -1 || txt.indexOf('sign in with google') !== -1) {
+      var aria = (btns[i].getAttribute('aria-label') || '').trim().toLowerCase();
+      if (txt.indexOf('google') !== -1 || aria.indexOf('google') !== -1) {
         return btns[i];
       }
     }
@@ -636,13 +648,55 @@ private fun BrowserSignInDialog(
                             }
 
                             webViewClient = object : WebViewClient() {
+                                private fun maybeCaptureSuccessRedirect(rawUrl: String?): Boolean {
+                                    if (rawUrl.isNullOrBlank()) return false
+                                    val uri = runCatching { android.net.Uri.parse(rawUrl) }.getOrNull() ?: return false
+                                    if (!uri.scheme.equals("https", ignoreCase = true) ||
+                                        !uri.host.equals("accounts.firefox.com", ignoreCase = true) ||
+                                        uri.path?.startsWith("/oauth/success/") != true
+                                    ) {
+                                        return false
+                                    }
+                                    if (!uri.getQueryParameter("error").isNullOrBlank()) {
+                                        return false
+                                    }
+                                    val code = uri.getQueryParameter("code").orEmpty().trim()
+                                    val state = uri.getQueryParameter("state").orEmpty().trim()
+                                    if (code.isNotEmpty() && authCaptured.compareAndSet(false, true)) {
+                                        runCatching { cookieManager.flush() }
+                                        mainHandler.post {
+                                            onOAuthCodeCaptured(code, state, pkce.state, pkce.verifier, "")
+                                        }
+                                        return true
+                                    }
+                                    return false
+                                }
+
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    if (maybeCaptureSuccessRedirect(url)) {
+                                        view?.stopLoading()
+                                        return
+                                    }
                                     view?.evaluateJavascript(WEBCHANNEL_HOOK_JS, null)
                                 }
 
+                                override fun doUpdateVisitedHistory(
+                                    view: WebView?,
+                                    url: String?,
+                                    isReload: Boolean
+                                ) {
+                                    super.doUpdateVisitedHistory(view, url, isReload)
+                                    maybeCaptureSuccessRedirect(url)
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
+                                    if (maybeCaptureSuccessRedirect(url)) return
                                     view?.evaluateJavascript(WEBCHANNEL_HOOK_JS, null)
-                                    if (autoGoogle && url?.contains("accounts.firefox.com") == true) {
+                                    if (autoGoogle &&
+                                        url?.contains("accounts.firefox.com") == true &&
+                                        !url.contains("_fs-ch-") &&
+                                        !url.contains("/oauth/success/")
+                                    ) {
                                         view?.evaluateJavascript(AUTO_CLICK_GOOGLE_JS, null)
                                     }
                                     runCatching { cookieManager.flush() }
@@ -657,17 +711,8 @@ private fun BrowserSignInDialog(
                                     if (scheme != "https" && scheme != "http") {
                                         return true
                                     }
-                                    val urlStr = uri.toString()
-                                    if (urlStr.startsWith("https://accounts.firefox.com/oauth/success/")) {
-                                        val code = uri.getQueryParameter("code").orEmpty().trim()
-                                        val state = uri.getQueryParameter("state").orEmpty().trim()
-                                        if (code.isNotEmpty() && authCaptured.compareAndSet(false, true)) {
-                                            runCatching { cookieManager.flush() }
-                                            mainHandler.post {
-                                                onOAuthCodeCaptured(code, state, pkce.state, pkce.verifier, "")
-                                            }
-                                            return true
-                                        }
+                                    if (maybeCaptureSuccessRedirect(uri.toString())) {
+                                        return true
                                     }
                                     return false
                                 }

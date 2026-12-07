@@ -1,5 +1,22 @@
 # Foxify Android — تاریخچه تغییرات (Changelog)
 
+## [1.0.0] (`com.foxify.vpn`, build 6) — 2026-12-07
+
+### رفع ریشه‌ای خطای `Bad Request: Invalid query parameter` در ورود با مرورگر/جیمیل، رفع خرابی ورود عادی و حذف متن زرد کارت حساب
+- **رفع ریشه‌ای خطای `Bad Request: Invalid query parameter` در ورود با مرورگر و «ادامه با جیمیل» (`FirefoxAccountsClient.kt`, `AccountSignInSheet.kt`, `Models.kt`, `MainViewModel.kt`):**
+  - جایگزینی کلاینت `5882386c6d801776` و `redirect_uri=urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel` (که توسط سرور `accounts.firefox.com/authorization` با `Bad Request: Invalid query parameter` رد می‌شد) با کلاینت رسمی **Firefox for Android (`a2270f727f45f648`)** و نشانی استاندارد `https://accounts.firefox.com/oauth/success/a2270f727f45f648` بدون `service=sync` و بدون `context=oauth_webchannel_v1`.
+  - اصلاح مبادله کد OAuth و تمدید توکن روی `/v1/token` (`oauth.accounts.firefox.com` با پشتیبان `api.accounts.firefox.com`) به فرمت استاندارد `application/x-www-form-urlencoded` (RFC 6749 همراه با `redirect_uri`) و ذخیره `oauthClientId` صادرکننده در `AccountSession` برای تمدید و ابطال دقیق توکن.
+  - رصد سه‌گانه ریدایرکت موفقیت (`shouldOverrideUrlLoading` + `onPageStarted` + `doUpdateVisitedHistory`)، محدودکردن کلیک خودکار گوگل به دکمه‌های واقعی Google در صفحه ورود، و پاک‌سازی کوکی‌ها و `WebStorage` مرورگر هنگام خروج از حساب (`clearBrowserSession`).
+- **رفع ریشه‌ای شکست ورود عادی با ایمیل و رمز عبور (`FirefoxAccountsClient.kt`, `FastlyChallengeSolver.kt`, `MainViewModel.kt`):**
+  - شناسایی و رفع علت مسدودسازی `HTTP 406` بدون بدنه در `POST https://api.accounts.firefox.com/v1/account/login` هنگام اجرای درخواست از `WebView` (User-Agent کرومیوم در `api.accounts.firefox.com` همیشه `406` می‌گرفت): اکنون تمام درخواست‌های احراز هویت به صورت خودکار بین `api.accounts.firefox.com` و سرور هم‌تراز `oauth.accounts.firefox.com` (که در همه UAها پاسخ می‌دهد) جابه‌جا می‌شوند و درخواست‌های `WebView fetch()` همیشه به `oauth.accounts.firefox.com` هدایت می‌شوند (`webViewSafeUrl`).
+  - ارتقای مسیر صدور توکن پس از ورود با رمز عبور/2FA به استاندارد `Hawk POST /v1/oauth/authorization` (`a2270f727f45f648` + PKCE `S256`) و `/v1/token` فرمی (با حفظ `/v1/oauth/token` به‌عنوان پشتیبان) و باز شدن خودکار پنجره تأیید تعاملی Fastly در صورت نیاز هنگام ورود با رمز عبور.
+- **اصلاح کارت حساب در تنظیمات (`SettingsScreen.kt`):**
+  - حذف کامل نوشته زردرنگ وضعیت (`statusNote`) داخل کارت حساب کاربری در تب تنظیمات.
+- **حفظ نسخه و آپدیت مستقیم (`app/build.gradle.kts`):**
+  - حفظ `versionName = "1.0.0"` و ارتقای `versionCode = 6` با همان کلید امضای دائمی (`df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`).
+
+---
+
 ## [1.0.0] (`com.foxify.vpn`, build 5) — 2026-12-07
 
 ### رفع ریشه‌ای حلقه خطای تأیید ضد ربات Fastly و افزودن «ادامه با جیمیل» (`Continue with Gmail`)

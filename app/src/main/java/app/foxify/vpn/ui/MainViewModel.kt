@@ -15,6 +15,7 @@ import app.foxify.vpn.model.LogLevel
 import app.foxify.vpn.model.ServerSortMode
 import app.foxify.vpn.model.VpnConnectionState
 import app.foxify.vpn.network.FxALoginOutcome
+import app.foxify.vpn.network.InteractiveVerificationRequiredException
 import app.foxify.vpn.vpn.FoxifyVpnService
 import app.foxify.vpn.vpn.SingBoxConfigBuilder
 import app.foxify.vpn.vpn.VpnRuntimeBus
@@ -75,6 +76,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val verificationDialogUrl: StateFlow<String?> = _verificationDialogUrl.asStateFlow()
 
     private var launchConnectHandled = false
+    private var verificationTriggeredFromSignIn = false
 
     init {
         viewModelScope.launch {
@@ -111,14 +113,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openInteractiveVerification(url: String) {
+        verificationTriggeredFromSignIn = false
         _verificationDialogUrl.value = url.ifBlank { "https://accounts.firefox.com/" }
     }
 
     fun dismissInteractiveVerification() {
+        verificationTriggeredFromSignIn = false
         _verificationDialogUrl.value = null
     }
 
     fun completeInteractiveVerificationAndRetry() {
+        val fromSignIn = verificationTriggeredFromSignIn
+        verificationTriggeredFromSignIn = false
         _verificationDialogUrl.value = null
         container.controlHttp.cookieJar.importFromWebView(
             listOf(
@@ -136,7 +142,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "AUTH",
             "Completed interactive verification; retrying via WebView session…"
         )
-        startVpnService()
+        if (fromSignIn) {
+            _authUi.value = _authUi.value.copy(
+                busy = false,
+                errorMessage = null,
+                infoMessage = "Verification completed. Tap Continue"
+            )
+        } else {
+            startVpnService()
+        }
     }
 
     // ---------------- Server Directory & TCP Ping ----------------
@@ -358,6 +372,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+            } catch (e: InteractiveVerificationRequiredException) {
+                verificationTriggeredFromSignIn = true
+                _authUi.value = _authUi.value.copy(
+                    busy = false,
+                    errorMessage = (e.message ?: "Complete verification to continue").trimEnd('.')
+                )
+                _verificationDialogUrl.value = e.challengeUrl
             } catch (e: Exception) {
                 _authUi.value = _authUi.value.copy(
                     busy = false,
