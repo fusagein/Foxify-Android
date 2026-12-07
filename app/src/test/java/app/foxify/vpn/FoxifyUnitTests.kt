@@ -311,6 +311,21 @@ class FoxifyUnitTests {
             )
         )
         assertTrue(
+            PassRenewalPolicy.isTunnelCollapseErrorLog(
+                "ERROR[0268] [1240342544 0ms] connection: report handshake success: go: connection reset by peer: connection reset by peer"
+            )
+        )
+        assertTrue(
+            PassRenewalPolicy.isTunnelCollapseErrorLog(
+                "ERROR[0301] go: write tun: no buffer space available"
+            )
+        )
+        assertTrue(
+            PassRenewalPolicy.isTunnelCollapseErrorLog(
+                "ERROR[0302] go: read tun: file already closed"
+            )
+        )
+        assertTrue(
             PassRenewalPolicy.isUpstreamGatewayErrorLog(
                 "ERROR[0003] outbound/http[proxy-out]: unexpected status: 502 Bad Gateway"
             )

@@ -1,5 +1,23 @@
 # Foxify Android — تاریخچه تغییرات (Changelog)
 
+## [1.0.0] (`com.foxify.vpn`, build 8) — 2026-12-07
+
+### ارتقای هسته شبکه `sing-box` / `sing-tun` (رفع ریشه‌ای `connection: report handshake success: go: connection reset by peer` و کندی/انجماد پس از اتصال)
+- **بازسازی کامل `libbox.aar` از آخرین شاخه رسمی `SagerNet/sing-box` `testing` (`bbfdc9d`, کامپایل با `Go 1.26.11`):**
+  - ارتقای موتور زیرین به **`sing-tun v0.9.7-0.20261207094018-decb0699c650`** شامل رفع باگ‌های بحرانی هم‌زمانی پشته `go` TUN (`ENOBUFS`/`ENOMEM`، ارجاعات آزادشده بافر، تنظیم اجباری `O_NONBLOCK` روی توصیف‌گر TUN خارجی اندروید و مدیریت خطای `EPERM` در offload لینوکس) و رفع اشکال راه‌اندازی کلاینت HTTP/2 و آزادسازی رزرواسیون جریان در `sing-box` (`4c94bf5`) و بهبود مسیریابی TUN اندروید (`c02ac00`).
+  - اعمال پچ کامل `dynamic_bearer_token` + `Libbox.setBearerToken` روی فایل‌های هسته (`scripts/patches/sing-box-dynamic-bearer-token.patch`) همراه با بستن فوری نشست‌های HTTP/2 هنگام ابطال توکن و حفظ ۳ معماری `arm64-v8a`، `armeabi-v7a` و `x86_64`.
+- **حذف متد منسوخ `useProcFS()` در `FoxifyPlatformInterface.kt`:**
+  - هم‌راستاسازی کامل رابط بومی اندروید با API به‌روزشده `PlatformInterface` در `SagerNet/sing-box` `testing`.
+- **نگهداری زنده پردازنده، حذف توقف در حالت Doze و پایش فعال سلامت مسیر پروکسی (`FoxifyVpnService.kt`, `PassRenewalPolicy.kt`):**
+  - افزودن **`PowerManager.PARTIAL_WAKE_LOCK`** (`Foxify:VpnCpuWakeLock`) در کنار `WifiLock` (و آزادسازی قطعی هنگام قطع اتصال) جهت جلوگیری از خوابیدن پشته شبکه Go هنگام خاموش شدن صفحه.
+  - حذف فراخوانی `srv.pause()` هنگام ورود سیستم به Doze تا هسته در پس‌زمینه منجمد نشود؛ در خروج از Doze، `wake()` و `resetNetwork()` به همراه پروب فوری اجرا می‌شود.
+  - افزودن **پروب فعال ۳۰ ثانیه‌ای سلامت مسیر پروکسی** در `startConnectionWatchdog()` (فقط هنگام وجود شبکه فیزیکی) با بازیابی خودکار پس از ۲ خطای پیاپی، به‌طوری که وضعیت اتصال هرگز به‌شکل کاذب «متصل» باقی نماند.
+  - گسترش تشخیص فروپاشی تونل در `PassRenewalPolicy.isTunnelCollapseErrorLog` برای خطاهای `connection: report handshake success:` و خطاهای بحرانی `go: connection reset by peer` / `go: write tun` / `go: read tun`.
+- **حفظ نسخه و آپدیت مستقیم (`app/build.gradle.kts`):**
+  - حفظ `versionName = "1.0.0"` و ارتقای `versionCode = 8` با همان کلید امضای دائمی (`df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`).
+
+---
+
 ## [1.0.0] (`com.foxify.vpn`, build 7) — 2026-12-07
 
 ### رفع ریشه‌ای کندی شدید پس از اتصال و خطاهای `502 Bad Gateway`

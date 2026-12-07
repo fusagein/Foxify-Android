@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -132,6 +134,7 @@ class FoxifyVpnService : VpnService() {
     private val recentGatewayErrorTimesMs = ArrayDeque<Long>()
     private val failedEdgeIps = LinkedHashSet<String>()
     private var wifiLock: WifiManager.WifiLock? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
     private var idleReceiverRegistered = false
 
     private val appContainer by lazy { (application as FoxifyApplication).container }
@@ -142,11 +145,10 @@ class FoxifyVpnService : VpnService() {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 val srv = commandServer ?: return
                 try {
-                    if (pm.isDeviceIdleMode) {
-                        srv.pause()
-                    } else {
+                    if (!pm.isDeviceIdleMode) {
                         srv.wake()
                         srv.resetNetwork()
+                        gatewayVerificationRequested.set(true)
                     }
                 } catch (_: Exception) {
                 }
@@ -211,7 +213,7 @@ class FoxifyVpnService : VpnService() {
         synchronized(recentGatewayErrorTimesMs) { recentGatewayErrorTimesMs.clear() }
         synchronized(failedEdgeIps) { failedEdgeIps.clear() }
         activeEdgeIps = emptyList()
-        acquireWifiLock()
+        acquireTunnelLocks()
         VpnRuntimeBus.updateSnapshot {
             TrafficSnapshot(state = VpnConnectionState.CONNECTING)
         }
@@ -504,9 +506,11 @@ class FoxifyVpnService : VpnService() {
         watchdogJob = serviceScope.launch {
             var lastRecoveryAtMs = 0L
             var lastBytesCheckAtMs = System.currentTimeMillis()
+            var lastActiveProbeAtMs = System.currentTimeMillis()
             var lastUpBytes = 0L
             var lastDownBytes = 0L
             var unidirectionalStallChecks = 0
+            var consecutiveProbeFailures = 0
 
             while (isActive) {
                 delay(1000L)
@@ -536,35 +540,55 @@ class FoxifyVpnService : VpnService() {
                     lastBytesCheckAtMs = nowMs
                 }
 
+                val reactiveProbeRequested = gatewayVerificationRequested.getAndSet(false)
+                val periodicProbeDue = (nowMs - lastActiveProbeAtMs) >= 30_000L
                 var gatewayCheckFailed = false
-                if (gatewayVerificationRequested.getAndSet(false) &&
+                if ((reactiveProbeRequested || periodicProbeDue) &&
                     currentPortInWatchdog() in 1024..65535 &&
                     activeLoopbackSecret.isNotBlank()
                 ) {
-                    val gwCheck = appContainer.exitIpVerifier.verifyTunnelConnectivity(
-                        loopbackPort = activeLoopbackPort,
-                        loopbackPassword = activeLoopbackSecret,
-                        timeoutSec = 5L
-                    )
-                    if (gwCheck.ok) {
-                        synchronized(recentGatewayErrorTimesMs) { recentGatewayErrorTimesMs.clear() }
+                    lastActiveProbeAtMs = nowMs
+                    if (!hasPhysicalInternetNetwork()) {
+                        consecutiveProbeFailures = 0
                     } else {
-                        gatewayCheckFailed = true
+                        val gwCheck = appContainer.exitIpVerifier.verifyTunnelConnectivity(
+                            loopbackPort = activeLoopbackPort,
+                            loopbackPassword = activeLoopbackSecret,
+                            timeoutSec = 5L
+                        )
+                        if (gwCheck.ok) {
+                            consecutiveProbeFailures = 0
+                            synchronized(recentGatewayErrorTimesMs) { recentGatewayErrorTimesMs.clear() }
+                        } else if (reactiveProbeRequested) {
+                            consecutiveProbeFailures++
+                            gatewayCheckFailed = true
+                        } else {
+                            consecutiveProbeFailures++
+                            appContainer.store.appendLog(
+                                LogLevel.WARN,
+                                "HEALTH",
+                                "Active tunnel probe failed (#$consecutiveProbeFailures): ${gwCheck.detail}"
+                            )
+                        }
                     }
                 }
 
                 val triggered = urgentRecoveryRequested.getAndSet(false) ||
                     gatewayCheckFailed ||
+                    consecutiveProbeFailures >= 2 ||
                     singleErrorAgedOut ||
                     unidirectionalStallChecks >= 2
 
                 if (!triggered) continue
                 if (nowMs - lastRecoveryAtMs < 12_000L) continue
+                if (!hasPhysicalInternetNetwork()) continue
                 if (!recoveryInProgress.compareAndSet(false, true)) continue
 
                 try {
                     lastRecoveryAtMs = System.currentTimeMillis()
+                    lastActiveProbeAtMs = lastRecoveryAtMs
                     unidirectionalStallChecks = 0
+                    consecutiveProbeFailures = 0
                     recoverActiveTunnel()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -922,7 +946,7 @@ class FoxifyVpnService : VpnService() {
     }
 
     private fun teardownEngine() {
-        releaseWifiLock()
+        releaseTunnelLocks()
         stopStatusTelemetryClient()
         try {
             commandServer?.closeService()
@@ -938,28 +962,62 @@ class FoxifyVpnService : VpnService() {
 
     private fun currentPortInWatchdog(): Int = activeLoopbackPort
 
-    private fun acquireWifiLock() {
-        if (wifiLock?.isHeld == true) return
-        runCatching {
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-            @Suppress("DEPRECATION")
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+    @Suppress("DEPRECATION")
+    private fun hasPhysicalInternetNetwork(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val networks = runCatching { cm.allNetworks }.getOrNull() ?: return true
+        for (net in networks) {
+            val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull() ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            ) {
+                return true
             }
-            val lock = wm.createWifiLock(mode, "Foxify:VpnTunnel")
-            lock.setReferenceCounted(false)
-            lock.acquire()
-            wifiLock = lock
+        }
+        return false
+    }
+
+    private fun acquireTunnelLocks() {
+        if (wifiLock?.isHeld != true) {
+            runCatching {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                if (wm != null) {
+                    @Suppress("DEPRECATION")
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    val lock = wm.createWifiLock(mode, "Foxify:VpnTunnel")
+                    lock.setReferenceCounted(false)
+                    lock.acquire()
+                    wifiLock = lock
+                }
+            }
+        }
+        if (cpuWakeLock?.isHeld != true) {
+            runCatching {
+                val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                if (pm != null) {
+                    val wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Foxify:VpnCpuWakeLock")
+                    wake.setReferenceCounted(false)
+                    wake.acquire()
+                    cpuWakeLock = wake
+                }
+            }
         }
     }
 
-    private fun releaseWifiLock() {
+    private fun releaseTunnelLocks() {
         runCatching {
             wifiLock?.let { if (it.isHeld) it.release() }
         }
         wifiLock = null
+        runCatching {
+            cpuWakeLock?.let { if (it.isHeld) it.release() }
+        }
+        cpuWakeLock = null
     }
 
     private fun closeTrackedTunDescriptors() {

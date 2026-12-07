@@ -55,10 +55,10 @@ export FOXIFY_KEY_PASSWORD="YOUR_KEY_PASSWORD"
 در صورتی که بخواهید موتور شبکه `sing-box 1.15.0-foxify` را از سورس کامپایل کنید:
 
 ### پیش‌نیازهای موتور
-- **Go:** نسخه `1.25.5` یا جدیدتر
+- **Go:** نسخه `1.26.11` یا جدیدتر
 - **Android NDK:** نسخه `28.0.13004108`
 - **gomobile (نسخه فورک SagerNet):** `github.com/sagernet/gomobile/cmd/gomobile@v0.1.13`
-- سورس پچ‌شده `sing-box-source` پروژه Foxify (شامل پشتیبانی `dynamic_bearer_token` در خروجی HTTP/2 و پکیج `common/tlsfragment`)
+- سورس `SagerNet/sing-box` (`testing`) پچ‌شده با فایل `scripts/patches/sing-box-dynamic-bearer-token.patch` (شامل پشتیبانی `dynamic_bearer_token` و `Libbox.setBearerToken` در خروجی HTTP/2)
 
 ### دستور ساخت
 ```bash

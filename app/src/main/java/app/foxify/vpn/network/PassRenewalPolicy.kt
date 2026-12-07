@@ -32,6 +32,16 @@ object PassRenewalPolicy {
         ) {
             return true
         }
+        if (lower.contains("connection: report handshake success:") ||
+            lower.contains("go: connection reset by peer") ||
+            lower.contains("go: write tun") ||
+            lower.contains("go: read tun") ||
+            lower.contains("go: engine read") ||
+            lower.contains("go: engine wait") ||
+            lower.contains("go: send syn-ack")
+        ) {
+            return true
+        }
         if (lower.contains("outbound/http[proxy-out]") &&
             (lower.contains("i/o timeout") ||
                 lower.contains("broken pipe") ||

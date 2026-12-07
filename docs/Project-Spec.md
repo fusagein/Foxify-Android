@@ -2,7 +2,7 @@
 
 - **نام پروژه:** Foxify Android
 - **شناسه بسته (Application ID):** `com.foxify.vpn`
-- **نسخه فعلی:** `1.0.0` (`versionCode = 7`)
+- **نسخه فعلی:** `1.0.0` (`versionCode = 8`)
 - **پشته فناوری رابط کاربری:** **Native Android — Kotlin 2.1.0 + Jetpack Compose (Material 3 سفارشی‌شده)** (به همراه `WebView` اختصاصی فقط برای ورود با جیمیل/مرورگر `OAuth a2270f727f45f648` و حل چالش تعاملی ضد ربات Fastly)
 - **حداقل نسخه اندروید:** `minSdk = 24` (Android 7.0) · **نسخه هدف:** `targetSdk = 35` / `compileSdk = 35` (Android 15)
 - **معماری‌های پردازنده در APK:** `arm64-v8a`، `armeabi-v7a`، `x86_64`
@@ -35,9 +35,9 @@
 
 | ویژگی | مقدار دقیق |
 |---|---|
-| نام و نسخه موتور | `sing-box 1.15.0-foxify` (پچ‌شده با `dynamic_bearer_token` در خروجی HTTP/2) |
+| نام و نسخه موتور | `sing-box 1.15.0-foxify` (مبتنی بر `SagerNet/sing-box` `testing` `bbfdc9d` + `sing-tun decb0699c650`، پچ‌شده با `dynamic_bearer_token`) |
 | مجوز متن‌باز هسته | `GPL-3.0-or-later` (متن کامل در `assets/notices/GPL-3.0.txt` و داخل برنامه) |
-| ابزار ساخت و نسخه Go | `Go 1.25.5` + `sagernet/gomobile v0.1.13` + Android NDK `28.0.13004108` |
+| ابزار ساخت و نسخه Go | `Go 1.26.11` + `sagernet/gomobile v0.1.13` + Android NDK `28.0.13004108` |
 | تگ‌های کامپایل | `with_clash_api,with_utls,with_low_memory,badlinkname,tfogo_checklinkname0` |
 | پروتکل تونل فعال | **HTTP/2 CONNECT روی TLS 1.3 (`ALPN: h2`)** — پورت لبه موزیلا `:2499` |
 | پروتکل‌های غیرفعال/پشتیبانی‌نشده | **UDP / QUIC / HTTP/3 MASQUE پشتیبانی نمی‌شود** و در رابط کاربری صریحاً برچسب «پشتیبانی نمی‌شود / Unsupported» دارد |

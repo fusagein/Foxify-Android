@@ -1,0 +1,395 @@
+diff --git a/experimental/libbox/setup.go b/experimental/libbox/setup.go
+index 3c8a00d..d6aefff 100644
+--- a/experimental/libbox/setup.go
++++ b/experimental/libbox/setup.go
+@@ -16,6 +16,7 @@ import (
+ 	"github.com/sagernet/sing-box/experimental/locale"
+ 	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing-box/service/oomkiller"
++	transportHttp "github.com/sagernet/sing-box/transport/http"
+ 	"github.com/sagernet/sing/common/byteformats"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ )
+@@ -205,3 +206,7 @@ func FormatFQDN(fqdn string) string {
+ func ProxyDisplayType(proxyType string) string {
+ 	return C.ProxyDisplayName(proxyType)
+ }
++
++func SetBearerToken(token string) {
++	transportHttp.SetDynamicBearerToken(token)
++}
+diff --git a/option/simple.go b/option/simple.go
+index b4bba00..3ee3737 100644
+--- a/option/simple.go
++++ b/option/simple.go
+@@ -90,6 +90,7 @@ type _HTTPOutboundOptions struct {
+ 	Headers                badoption.HTTPHeader `json:"headers,omitempty"`
+ 	Version                int                  `json:"version,omitempty" enum:"0,1,2,3"`
+ 	DisableVersionFallback bool                 `json:"disable_version_fallback,omitempty"`
++	DynamicBearerToken     *bool                `json:"dynamic_bearer_token,omitempty"`
+ 	HTTP2Options           HTTP2Options         `json:"-"`
+ 	HTTP3Options           QUICOptions          `json:"-"`
+ }
+diff --git a/protocol/http/outbound.go b/protocol/http/outbound.go
+index 4c95cf6..cc2be63 100644
+--- a/protocol/http/outbound.go
++++ b/protocol/http/outbound.go
+@@ -40,11 +40,19 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		return nil, err
+ 	}
+ 	headers := options.Headers.Build()
++	bearerToken, err := http.AcquireBearerTokenProvider(headers, options.DynamicBearerToken)
++	if err != nil {
++		return nil, err
++	}
++	if bearerToken != nil && (options.Username != "" || options.Password != "") {
++		return nil, E.New("dynamic bearer token cannot be combined with username/password")
++	}
+ 	client, err := http.NewClientWithTLS(ctx, logger, outboundDialer, options.ServerOptions, common.PtrValueOrDefault(options.TLS), options.DomainResolver, http.ClientOptions{
+ 		Username:               options.Username,
+ 		Password:               options.Password,
+ 		Path:                   options.Path,
+ 		Headers:                headers,
++		BearerToken:            bearerToken,
+ 		Version:                http.ResolveVersion(options.Version, options.Path, headers.Get("Host")),
+ 		DisableVersionFallback: options.DisableVersionFallback,
+ 		HTTP2Options:           options.HTTP2Options,
+diff --git a/transport/http/bearer_token.go b/transport/http/bearer_token.go
+new file mode 100644
+index 0000000..1963e21
+--- /dev/null
++++ b/transport/http/bearer_token.go
+@@ -0,0 +1,72 @@
++package http
++
++import (
++	"net/http"
++	"strings"
++	"sync"
++	"sync/atomic"
++
++	E "github.com/sagernet/sing/common/exceptions"
++)
++
++// BearerTokenProvider belongs to one credential lifetime. Clearing the libbox
++// token revokes this provider permanently; a later login gets a new provider.
++// Only explicitly enrolled HTTP outbounds retain a reference to it.
++type BearerTokenProvider struct {
++	token atomic.Pointer[string]
++}
++
++var bearerTokens struct {
++	sync.Mutex
++	current *BearerTokenProvider
++}
++
++// SetDynamicBearerToken updates enrolled outbounds without resetting transports.
++// An empty token revokes existing providers and prevents stale-header fallback.
++// The caller must serialize account/session changes and stop obsolete refreshes.
++func SetDynamicBearerToken(token string) {
++	bearerTokens.Lock()
++	defer bearerTokens.Unlock()
++	if token == "" {
++		if bearerTokens.current != nil {
++			bearerTokens.current.token.Store(nil)
++			bearerTokens.current = nil
++		}
++		return
++	}
++	if bearerTokens.current == nil {
++		bearerTokens.current = new(BearerTokenProvider)
++	}
++	bearerTokens.current.token.Store(&token)
++}
++
++// AcquireBearerTokenProvider is called only for HTTP proxy outbounds, not for
++// general HTTP clients. An explicit false always opts out. For older FoxyVPN
++// configs, an exact match with the installed Proxy-Authorization bearer token
++// enrolls the outbound; upstream proxies without that header remain untouched.
++func AcquireBearerTokenProvider(headers http.Header, enabled *bool) (*BearerTokenProvider, error) {
++	if enabled != nil && !*enabled {
++		return nil, nil
++	}
++	bearerTokens.Lock()
++	defer bearerTokens.Unlock()
++	provider := bearerTokens.current
++	if enabled != nil && *enabled {
++		if provider == nil || provider.token.Load() == nil {
++			return nil, E.New("install a bearer token before creating a dynamic HTTP outbound")
++		}
++		return provider, nil
++	}
++	if provider == nil {
++		return nil, nil
++	}
++	token := provider.token.Load()
++	values := headers.Values("Proxy-Authorization")
++	if token != nil && len(values) == 1 {
++		scheme, value, found := strings.Cut(values[0], " ")
++		if found && strings.EqualFold(scheme, "Bearer") && value == *token {
++			return provider, nil
++		}
++	}
++	return nil, nil
++}
+diff --git a/transport/http/bearer_token_test.go b/transport/http/bearer_token_test.go
+new file mode 100644
+index 0000000..9ef02de
+--- /dev/null
++++ b/transport/http/bearer_token_test.go
+@@ -0,0 +1,44 @@
++package http
++
++import (
++	stdhttp "net/http"
++	"testing"
++)
++
++func TestDynamicBearerTokenLifecycle(t *testing.T) {
++	SetDynamicBearerToken("")
++	defer SetDynamicBearerToken("")
++
++	enabled := true
++	if _, err := AcquireBearerTokenProvider(stdhttp.Header{}, &enabled); err == nil {
++		t.Fatal("expected error when no token is installed")
++	}
++
++	SetDynamicBearerToken("jwt-one")
++	provider, err := AcquireBearerTokenProvider(stdhttp.Header{}, &enabled)
++	if err != nil {
++		t.Fatalf("unexpected error acquiring provider: %v", err)
++	}
++
++	h, err := buildRequestHeader(stdhttp.Header{}, "", false, provider)
++	if err != nil {
++		t.Fatalf("unexpected error building header: %v", err)
++	}
++	if got := h.Get("Proxy-Authorization"); got != "Bearer jwt-one" {
++		t.Fatalf("unexpected Proxy-Authorization: %q", got)
++	}
++
++	SetDynamicBearerToken("jwt-two")
++	h, err = buildRequestHeader(stdhttp.Header{}, "", true, provider)
++	if err != nil {
++		t.Fatalf("unexpected error building origin header after rotation: %v", err)
++	}
++	if got := h.Get("Authorization"); got != "Bearer jwt-two" {
++		t.Fatalf("unexpected Authorization after rotation: %q", got)
++	}
++
++	SetDynamicBearerToken("")
++	if _, err := buildRequestHeader(stdhttp.Header{}, "", false, provider); err == nil {
++		t.Fatal("expected error after token revocation")
++	}
++}
+diff --git a/transport/http/client.go b/transport/http/client.go
+index b0d17ca..6555feb 100644
+--- a/transport/http/client.go
++++ b/transport/http/client.go
+@@ -47,6 +47,7 @@ type ClientOptions struct {
+ 	Password               string
+ 	Path                   string
+ 	Headers                http.Header
++	BearerToken            *BearerTokenProvider
+ 	Version                int
+ 	DisableVersionFallback bool
+ 	HTTP2Options           option.HTTP2Options
+@@ -78,6 +79,7 @@ type Client struct {
+ 	host                            string
+ 	path                            string
+ 	headers                         http.Header
++	bearerToken                     *BearerTokenProvider
+ 	version                         int
+ 	disableVersionFallback          bool
+ 	http2Transport                  *http2.Transport
+@@ -144,6 +146,7 @@ func NewClient(options ClientOptions) (*Client, error) {
+ 		authorityOverride:      options.Authority,
+ 		path:                   options.Path,
+ 		headers:                options.Headers.Clone(),
++		bearerToken:            options.BearerToken,
+ 		version:                options.Version,
+ 		disableVersionFallback: options.DisableVersionFallback,
+ 	}
+@@ -155,6 +158,13 @@ func NewClient(options ClientOptions) (*Client, error) {
+ 		return nil, E.New("Host header and path are not allowed at the same time")
+ 	}
+ 	client.version = ResolveVersion(client.version, client.path, client.host)
++	if client.bearerToken != nil {
++		if options.Username != "" || options.Password != "" {
++			return nil, E.New("dynamic bearer token cannot be combined with username/password")
++		}
++		// Never retain an initial token that could be reused after revocation.
++		client.headers.Del("Proxy-Authorization")
++	}
+ 	if client.version >= 2 && (client.path != "" || client.host != "") {
+ 		return nil, E.New("path and Host header are only supported by HTTP/1")
+ 	}
+@@ -333,8 +343,12 @@ func (c *Client) connect(ctx context.Context, conn net.Conn, destination M.Socks
+ 			return nil, err
+ 		}
+ 	}
+-	maps.Copy(request.Header, buildRequestHeader(c.headers, c.authorization, false))
+-	err := request.Write(conn)
++	header, err := buildRequestHeader(c.headers, c.authorization, false, c.bearerToken)
++	if err != nil {
++		return nil, err
++	}
++	maps.Copy(request.Header, header)
++	err = request.Write(conn)
+ 	if err != nil {
+ 		return nil, E.Cause(err, "write request")
+ 	}
+@@ -361,7 +375,7 @@ func (c *Client) connect(ctx context.Context, conn net.Conn, destination M.Socks
+ 	return conn, nil
+ }
+ 
+-func buildRequestHeader(headers http.Header, authorization string, originAuthorization bool) http.Header {
++func buildRequestHeader(headers http.Header, authorization string, originAuthorization bool, bearerToken *BearerTokenProvider) (http.Header, error) {
+ 	header := headers.Clone()
+ 	if header == nil {
+ 		header = make(http.Header)
+@@ -369,14 +383,24 @@ func buildRequestHeader(headers http.Header, authorization string, originAuthori
+ 	if _, loaded := header["User-Agent"]; !loaded {
+ 		header["User-Agent"] = nil
+ 	}
+-	if authorization != "" {
++	if bearerToken != nil {
++		token := bearerToken.token.Load()
++		if token == nil {
++			return nil, E.New("dynamic bearer token was revoked")
++		}
++		if originAuthorization {
++			header.Set("Authorization", "Bearer "+*token)
++		} else {
++			header.Set("Proxy-Authorization", "Bearer "+*token)
++		}
++	} else if authorization != "" {
+ 		if originAuthorization {
+ 			header.Set("Authorization", authorization)
+ 		} else {
+ 			header.Set("Proxy-Authorization", authorization)
+ 		}
+ 	}
+-	return header
++	return header, nil
+ }
+ 
+ func (c *Client) Close() error {
+diff --git a/transport/http/client_h2.go b/transport/http/client_h2.go
+index 2639241..1cf3328 100644
+--- a/transport/http/client_h2.go
++++ b/transport/http/client_h2.go
+@@ -101,11 +101,17 @@ func (c *Client) releaseHTTP2(session *http2Session, keepSession bool) {
+ }
+ 
+ func (c *Client) connectHTTP2(ctx context.Context, session *http2Session, destination M.Socksaddr) (net.Conn, error) {
++	header, err := buildRequestHeader(c.headers, c.authorization, false, c.bearerToken)
++	if err != nil {
++		session.clientConn.Close()
++		c.releaseHTTP2(session, false)
++		return nil, err
++	}
+ 	request := &http.Request{
+ 		Method: http.MethodConnect,
+ 		URL:    &url.URL{Host: destination.String()},
+ 		Host:   destination.String(),
+-		Header: buildRequestHeader(c.headers, c.authorization, false),
++		Header: header,
+ 	}
+ 	streamConn, err := c.roundTripHTTP2(ctx, session, request, destination)
+ 	if err != nil {
+diff --git a/transport/http/client_h3.go b/transport/http/client_h3.go
+index 9577c02..998dc6f 100644
+--- a/transport/http/client_h3.go
++++ b/transport/http/client_h3.go
+@@ -34,6 +34,7 @@ type http3ClientImpl struct {
+ 	authority     string
+ 	headers       http.Header
+ 	authorization string
++	bearerToken   *BearerTokenProvider
+ 	quicConfig    *quic.Config
+ 	transport     *http3.Transport
+ 	closeIdle     *atomic.Bool
+@@ -75,6 +76,7 @@ func newHTTP3Client(options ClientOptions, authorization string, closeIdle *atom
+ 		authority:     authority,
+ 		headers:       headers,
+ 		authorization: authorization,
++		bearerToken:   options.BearerToken,
+ 		quicConfig:    quicConfig,
+ 		transport:     &http3.Transport{EnableDatagrams: true, DisableCompression: true},
+ 		closeIdle:     closeIdle,
+@@ -238,11 +240,15 @@ func (c *http3ClientImpl) openStream(ctx context.Context, request *http.Request,
+ 
+ func (c *http3ClientImpl) DialContext(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
+ 	keepSession := adapter.KeepSessionFromContext(ctx)
++	header, err := buildRequestHeader(c.headers, c.authorization, false, c.bearerToken)
++	if err != nil {
++		return nil, err
++	}
+ 	stream, conn, err := c.openStream(ctx, &http.Request{
+ 		Method: http.MethodConnect,
+ 		URL:    &url.URL{Host: destination.String()},
+ 		Host:   destination.String(),
+-		Header: buildRequestHeader(c.headers, c.authorization, false),
++		Header: header,
+ 	}, false, keepSession)
+ 	if err != nil {
+ 		return nil, err
+@@ -258,7 +264,10 @@ func (c *http3ClientImpl) OpenTunnel(ctx context.Context, request tunnelRequest)
+ 	requestURL := *request.url
+ 	requestURL.Scheme = "https"
+ 	requestURL.Host = c.authority
+-	header := buildRequestHeader(c.headers, c.authorization, request.originAuthorization)
++	header, err := buildRequestHeader(c.headers, c.authorization, request.originAuthorization, c.bearerToken)
++	if err != nil {
++		return nil, err
++	}
+ 	header.Set("Capsule-Protocol", "?1")
+ 	keepSession := adapter.KeepSessionFromContext(ctx)
+ 	stream, conn, err := c.openStream(ctx, &http.Request{
+diff --git a/transport/http/tunnel_client.go b/transport/http/tunnel_client.go
+index e62ac3b..70772b6 100644
+--- a/transport/http/tunnel_client.go
++++ b/transport/http/tunnel_client.go
+@@ -110,16 +110,20 @@ func (c *Client) openTunnelHTTP1(ctx context.Context, conn net.Conn, request tun
+ 		conn.Close()
+ 	})
+ 	defer stop()
++	header, err := buildRequestHeader(c.headers, c.authorization, request.originAuthorization, c.bearerToken)
++	if err != nil {
++		return nil, err
++	}
+ 	httpRequest := &http.Request{
+ 		Method: http.MethodGet,
+ 		URL:    request.url,
+ 		Host:   c.authority(),
+-		Header: buildRequestHeader(c.headers, c.authorization, request.originAuthorization),
++		Header: header,
+ 	}
+ 	httpRequest.Header.Set("Connection", "Upgrade")
+ 	httpRequest.Header.Set("Upgrade", request.protocol)
+ 	httpRequest.Header.Set("Capsule-Protocol", "?1")
+-	err := httpRequest.Write(conn)
++	err = httpRequest.Write(conn)
+ 	if err != nil {
+ 		return nil, E.Cause(err, "write request")
+ 	}
+@@ -153,11 +157,17 @@ func (c *Client) openTunnelHTTP2(ctx context.Context, session *http2Session, req
+ 	requestURL := *request.url
+ 	requestURL.Scheme = "https"
+ 	requestURL.Host = c.authority()
++	header, err := buildRequestHeader(c.headers, c.authorization, request.originAuthorization, c.bearerToken)
++	if err != nil {
++		session.clientConn.Close()
++		c.releaseHTTP2(session, false)
++		return nil, err
++	}
+ 	httpRequest := &http.Request{
+ 		Method: http.MethodConnect,
+ 		URL:    &requestURL,
+ 		Host:   c.authority(),
+-		Header: buildRequestHeader(c.headers, c.authorization, request.originAuthorization),
++		Header: header,
+ 	}
+ 	httpRequest.Header.Set(":protocol", request.protocol)
+ 	httpRequest.Header.Set("Capsule-Protocol", "?1")
