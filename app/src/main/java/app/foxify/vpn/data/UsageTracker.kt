@@ -9,15 +9,17 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.TextStyle
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Records real tunnel byte deltas reported by libbox (`uplinkTotal + downlinkTotal`)
  * into local daily/hourly buckets.
+ *
+ * Uses `java.util.Calendar` + `TimeZone` (API 1+) instead of `java.time.*` (API 26+) so
+ * Android 7.0–7.1 (API 24–25) never hits `NoClassDefFoundError` without desugaring.
  *
  * Explicitly local-only: these approximate counters reflect bytes observed by the
  * Foxify Android VpnService on this device and are distinct from any server-side
@@ -25,7 +27,7 @@ import java.util.Locale
  */
 class UsageTracker(
     private val storageFile: File,
-    private val zoneId: ZoneId = ZoneId.systemDefault()
+    private val timeZone: TimeZone = TimeZone.getDefault()
 ) {
     @Serializable
     private data class PersistedUsage(
@@ -42,7 +44,7 @@ class UsageTracker(
     private var lastSessionId: Long = -1L
     private var lastObservedSessionTotal: Long = 0L
 
-    private val _summary = MutableStateFlow(computeSummary(state, LocalDate.now(zoneId)))
+    private val _summary = MutableStateFlow(computeSummary(state, System.currentTimeMillis()))
     val summary: StateFlow<UsageSummary> = _summary.asStateFlow()
 
     private fun loadFromDisk(): PersistedUsage {
@@ -84,14 +86,15 @@ class UsageTracker(
             if (delta <= 0L) return
             lastObservedSessionTotal = combined
 
-            val zonedNow = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId)
-            val todayIso = zonedNow.toLocalDate().toString()
-            val hourBucket = zonedNow.hour / 3 // Eight 3-hour buckets (0..7) for Day view
+            val cal = calendarAt(nowEpochMs)
+            val todayIso = formatIsoDate(cal)
+            val hourBucket = cal.get(Calendar.HOUR_OF_DAY) / 3 // Eight 3-hour buckets (0..7) for Day view
 
             val updatedDaily = state.dailyBytes.toMutableMap()
             updatedDaily[todayIso] = (updatedDaily[todayIso] ?: 0L) + delta
             // Prune entries older than 65 days to keep file compact
-            val cutoffIso = zonedNow.toLocalDate().minusDays(65).toString()
+            val cutoffCal = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -65) }
+            val cutoffIso = formatIsoDate(cutoffCal)
             updatedDaily.keys.removeAll { it < cutoffIso }
 
             val baseHourly = if (state.hourlyDateIso == todayIso) {
@@ -108,7 +111,7 @@ class UsageTracker(
                 hourlyDateIso = todayIso
             )
             saveToDisk(state)
-            _summary.value = computeSummary(state, zonedNow.toLocalDate())
+            _summary.value = computeSummary(state, nowEpochMs)
         }
     }
 
@@ -119,9 +122,9 @@ class UsageTracker(
         }
     }
 
-    fun refreshForCurrentDate(now: LocalDate = LocalDate.now(zoneId)) {
+    fun refreshForCurrentDate(nowEpochMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
-            _summary.value = computeSummary(state, now)
+            _summary.value = computeSummary(state, nowEpochMs)
         }
     }
 
@@ -131,22 +134,28 @@ class UsageTracker(
             lastSessionId = -1L
             lastObservedSessionTotal = 0L
             if (storageFile.exists()) storageFile.delete()
-            _summary.value = computeSummary(state, LocalDate.now(zoneId))
+            _summary.value = computeSummary(state, System.currentTimeMillis())
         }
     }
 
-    private fun computeSummary(data: PersistedUsage, today: LocalDate): UsageSummary {
-        val todayIso = today.toString()
+    private fun computeSummary(data: PersistedUsage, nowEpochMs: Long): UsageSummary {
+        val baseCal = calendarAt(nowEpochMs)
+        val todayIso = formatIsoDate(baseCal)
         val todayBytes = data.dailyBytes[todayIso] ?: 0L
+
+        val enWeekdayFormat = SimpleDateFormat("EEE", Locale.ENGLISH).apply {
+            timeZone = this@UsageTracker.timeZone
+        }
 
         var weekBytes = 0L
         val weekBars = mutableListOf<UsageBarPoint>()
         for (offset in 6 downTo 0) {
-            val d = today.minusDays(offset.toLong())
-            val b = data.dailyBytes[d.toString()] ?: 0L
+            val dCal = (baseCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -offset) }
+            val dIso = formatIsoDate(dCal)
+            val b = data.dailyBytes[dIso] ?: 0L
             weekBytes += b
-            val enLabel = d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
-            val faLabel = persianWeekdayShort(d.dayOfWeek.value)
+            val enLabel = enWeekdayFormat.format(dCal.time)
+            val faLabel = persianWeekdayShort(isoDayOfWeek(dCal.get(Calendar.DAY_OF_WEEK)))
             weekBars.add(
                 UsageBarPoint(
                     labelEn = enLabel,
@@ -159,8 +168,8 @@ class UsageTracker(
 
         var monthBytes = 0L
         for (offset in 29 downTo 0) {
-            val d = today.minusDays(offset.toLong())
-            monthBytes += data.dailyBytes[d.toString()] ?: 0L
+            val dCal = (baseCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -offset) }
+            monthBytes += data.dailyBytes[formatIsoDate(dCal)] ?: 0L
         }
 
         // Six 5-day buckets covering the last 30 days for Month chart
@@ -170,10 +179,11 @@ class UsageTracker(
             val endOffset = bucketIdx * 5
             var sum = 0L
             for (off in startOffset downTo endOffset) {
-                sum += data.dailyBytes[today.minusDays(off.toLong()).toString()] ?: 0L
+                val dCal = (baseCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -off) }
+                sum += data.dailyBytes[formatIsoDate(dCal)] ?: 0L
             }
-            val endDate = today.minusDays(endOffset.toLong())
-            val label = "${endDate.monthValue}/${endDate.dayOfMonth}"
+            val endCal = (baseCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -endOffset) }
+            val label = "${endCal.get(Calendar.MONTH) + 1}/${endCal.get(Calendar.DAY_OF_MONTH)}"
             monthBars.add(
                 UsageBarPoint(
                     labelEn = label,
@@ -184,7 +194,7 @@ class UsageTracker(
             )
         }
 
-        val currentHourBucket = Instant.now().atZone(zoneId).hour / 3
+        val currentHourBucket = baseCal.get(Calendar.HOUR_OF_DAY) / 3
         val activeHourly = if (data.hourlyDateIso == todayIso) data.hourlyBytesToday else emptyMap()
         val hourLabels = listOf("00", "03", "06", "09", "12", "15", "18", "21")
         val dayBars = hourLabels.mapIndexed { idx, h ->
@@ -205,6 +215,28 @@ class UsageTracker(
             weekBars = weekBars,
             monthBars = monthBars
         )
+    }
+
+    private fun calendarAt(epochMs: Long): Calendar =
+        Calendar.getInstance(timeZone, Locale.US).apply { timeInMillis = epochMs }
+
+    private fun formatIsoDate(cal: Calendar): String = String.format(
+        Locale.US,
+        "%04d-%02d-%02d",
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH) + 1,
+        cal.get(Calendar.DAY_OF_MONTH)
+    )
+
+    private fun isoDayOfWeek(calendarDayOfWeek: Int): Int = when (calendarDayOfWeek) {
+        Calendar.MONDAY -> 1
+        Calendar.TUESDAY -> 2
+        Calendar.WEDNESDAY -> 3
+        Calendar.THURSDAY -> 4
+        Calendar.FRIDAY -> 5
+        Calendar.SATURDAY -> 6
+        Calendar.SUNDAY -> 7
+        else -> 0
     }
 
     private fun persianWeekdayShort(isoDayOfWeek: Int): String = when (isoDayOfWeek) {

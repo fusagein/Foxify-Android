@@ -1,5 +1,21 @@
 # Foxify Android — تاریخچه تغییرات (Changelog)
 
+## [1.0.0] (`com.foxify.vpn`, build 10) — 2026-12-31
+
+### رفع ریشه‌ای سازگاری API سطح پایین اندروید (اندروید ۷ تا ۱۵ / API 24–35)
+- **رفع خطای `NoSuchMethodError: SSLParameters.setApplicationProtocols` در اندروید زیر ۱۰ (`TlsAlpnCompat.kt`, `ControlPlaneHttp.kt`, `DiagnosticsRunner.kt`):**
+  - متدهای `SSLParameters.setApplicationProtocols` و `SSLSocket.getApplicationProtocol` تنها از اندروید ۱۰ (API 29) به فریم‌ورک اضافه شده‌اند و فراخوانی مستقیم آن‌ها روی اندروید ۷–۹ خطای `NoSuchMethodError` (از نوع `LinkageError` که با `catch (_: Exception)` گرفته نمی‌شد) ایجاد کرده و اتصال را در لحظه با وضعیت `Failed` متوقف می‌کرد.
+  - پیاده‌سازی لایه سازگاری `TlsAlpnCompat`: در API 29+ از API رسمی داخل `@RequiresApi(29)` استفاده می‌کند و در API 24–28 از طریق Reflection امن Conscrypt (`setUseSessionTickets`، `setHostname`، `setAlpnProtocols` و `getAlpnSelectedProtocol`) پروتکل `ALPN h2` را تنظیم و بررسی می‌کند، همراه با `catch (_: Throwable)` در پروب اتصال.
+- **حذف وابستگی‌های API 26 (`java.time.*` و `java.util.Base64`) برای پشتیبانی کامل از اندروید ۷.۰ و ۷.۱ (`UsageTracker.kt`, `FxACrypto.kt`):**
+  - جایگزینی `java.time.*` در `UsageTracker.kt` با `java.util.Calendar` / `TimeZone` / `SimpleDateFormat` (API 1+) برای جلوگیری از `NoClassDefFoundError` در API 24–25.
+  - جایگزینی `java.util.Base64` در `FxACrypto.kt` با پیاده‌سازی خالص کاتلین مطابق RFC 4648 (استاندارد و URL-safe بدون padding) با حفظ سازگاری کامل در تست‌های JVM و اندروید API 24+.
+- **ایزوله‌سازی `@RequiresApi(29)` برای `DnsResolver` و پشتیبانی DoH در اندروید زیر ۱۰ (`FoxifyPlatformInterface.kt`):**
+  - جداسازی کامل ارجاع‌های `android.net.DnsResolver` به درون `Api29DnsResolver` و افزودن fallback خودکار به DoH در متد `lookup(...)` (مسیر فعال روی API 24–28).
+- **تست، بازبینی بایت‌کد `api-versions.xml` و ساخت نسخه ۱۰ (`FoxifyUnitTests.kt`, `app/build.gradle.kts`):**
+  - ممیزی کامل تمام کلاس‌های کامپایل‌شده و `libbox.aar` در برابر `api-versions.xml` (صفر فراخوانی حفاظت‌نشده بالاتر از API 24)، افزودن آزمون واحد `api24Compat_alpnWireEncodingAndPureKotlinBase64MatchStandard` (**۱۷ از ۱۷** پاس شده)، و ارتقای `versionCode = 10` با حفظ کلید امضای دائمی.
+
+---
+
 ## [1.0.0] (`com.foxify.vpn`, build 9) — 2026-12-07
 
 ### رفع حلقه خودتخریب `resetNetwork()` در `FoxifyVpnService` و `PassRenewalPolicy`

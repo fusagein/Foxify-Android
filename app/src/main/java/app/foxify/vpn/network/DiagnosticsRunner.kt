@@ -10,7 +10,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.net.InetSocketAddress
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -189,7 +188,7 @@ class DiagnosticsRunner(
                             detail = "${candidate.host}:${candidate.port} · $info"
                         )
                     )
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     results.add(
                         DiagnosticStepResult(
                             id = "edge_h2_tls",
@@ -214,21 +213,19 @@ class DiagnosticsRunner(
             rawSocket.soTimeout = 5000
             val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
             (sslFactory.createSocket(rawSocket, host, port, true) as SSLSocket).use { ssl ->
-                val params: SSLParameters = ssl.sslParameters
-                params.applicationProtocols = arrayOf("h2")
-                params.endpointIdentificationAlgorithm = "HTTPS"
-                ssl.sslParameters = params
+                TlsAlpnCompat.configureTlsAndAlpnH2(ssl, host)
                 ssl.startHandshake()
 
                 val verifier = HttpsURLConnection.getDefaultHostnameVerifier()
                 if (!verifier.verify(host, ssl.session)) {
                     throw SecurityException("Hostname verification failed for $host")
                 }
-                val alpn = ssl.applicationProtocol.orEmpty()
-                if (alpn != "h2") {
-                    throw IllegalStateException("Expected ALPN h2, got ${alpn.ifEmpty { "none" }}")
+                val alpn = TlsAlpnCompat.readNegotiatedAlpn(ssl)
+                if (alpn.supported && alpn.protocol != "h2") {
+                    throw IllegalStateException("Expected ALPN h2, got ${alpn.protocol ?: "none"}")
                 }
-                return "${ssl.session.protocol} · ALPN=$alpn"
+                val alpnLabel = alpn.protocol ?: "legacy-tls"
+                return "${ssl.session.protocol} · ALPN=$alpnLabel"
             }
         }
     }

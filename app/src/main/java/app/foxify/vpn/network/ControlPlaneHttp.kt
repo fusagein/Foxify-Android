@@ -29,7 +29,6 @@ import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -290,23 +289,21 @@ class ControlPlaneHttp(context: Context) {
                 rawSocket.soTimeout = timeoutMs
                 val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
                 (sslFactory.createSocket(rawSocket, sniHost, port, true) as SSLSocket).use { ssl ->
-                    val params: SSLParameters = ssl.sslParameters
-                    params.applicationProtocols = arrayOf("h2")
-                    params.endpointIdentificationAlgorithm = "HTTPS"
-                    ssl.sslParameters = params
+                    TlsAlpnCompat.configureTlsAndAlpnH2(ssl, sniHost)
                     ssl.startHandshake()
 
                     val verifier = HttpsURLConnection.getDefaultHostnameVerifier()
                     if (!verifier.verify(sniHost, ssl.session)) {
                         return -1L
                     }
-                    if (ssl.applicationProtocol != "h2") {
+                    val alpn = TlsAlpnCompat.readNegotiatedAlpn(ssl)
+                    if (alpn.supported && alpn.protocol != "h2") {
                         return -1L
                     }
                     ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             -1L
         }
     }

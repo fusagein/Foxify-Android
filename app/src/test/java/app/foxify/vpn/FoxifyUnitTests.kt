@@ -17,6 +17,7 @@ import app.foxify.vpn.network.PassRenewalPolicy
 import app.foxify.vpn.network.PinnedSessionDns
 import app.foxify.vpn.network.ServerDirectoryRepository
 import app.foxify.vpn.network.SimpleCookieJar
+import app.foxify.vpn.network.TlsAlpnCompat
 import app.foxify.vpn.security.LogSanitizer
 import app.foxify.vpn.ui.components.TablerIcons
 import app.foxify.vpn.ui.i18n.FoxifyI18n
@@ -39,8 +40,8 @@ import org.junit.Test
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.time.ZoneOffset
 import java.util.Base64
+import java.util.TimeZone
 
 class FoxifyUnitTests {
 
@@ -348,7 +349,7 @@ class FoxifyUnitTests {
     fun usageTracker_accumulatesSessionDeltasWithoutDoubleCounting() {
         val tempFile: File = Files.createTempFile("foxify_usage_test", ".json").toFile()
         try {
-            val tracker = UsageTracker(tempFile, ZoneOffset.UTC)
+            val tracker = UsageTracker(tempFile, TimeZone.getTimeZone("UTC"))
             val fixedNow = 1_764_850_000_000L
 
             tracker.onSessionTotals(sessionId = 100L, uplinkTotalBytes = 1000L, downlinkTotalBytes = 2000L, nowEpochMs = fixedNow)
@@ -668,5 +669,30 @@ class FoxifyUnitTests {
         val modernJson = """{"email":"a@b.com","uid":"u1","accessToken":"at","refreshToken":"rt","expiresAtEpochSec":12345,"oauthClientId":"a2270f727f45f648"}"""
         val modernSession = json.decodeFromString<AccountSession>(modernJson)
         assertEquals("a2270f727f45f648", modernSession.oauthClientId)
+    }
+
+    @Test
+    fun api24Compat_alpnWireEncodingAndPureKotlinBase64MatchStandard() {
+        val wireH2 = TlsAlpnCompat.encodeAlpnProtocolList("h2")
+        assertEquals(listOf(2.toByte(), 'h'.code.toByte(), '2'.code.toByte()), wireH2.toList())
+
+        val wireMulti = TlsAlpnCompat.encodeAlpnProtocolList("h2", "http/1.1")
+        assertEquals(12, wireMulti.size)
+        assertEquals(2.toByte(), wireMulti[0])
+        assertEquals(8.toByte(), wireMulti[3])
+
+        for (len in listOf(0, 1, 2, 3, 4, 15, 32, 64)) {
+            val sample = ByteArray(len) { idx -> ((idx * 37 + 11) and 0xFF).toByte() }
+            assertEquals(
+                Base64.getEncoder().encodeToString(sample),
+                FxACrypto.base64StandardEncode(sample)
+            )
+            val urlNoPad = FxACrypto.base64UrlNoPad(sample)
+            assertEquals(
+                Base64.getUrlEncoder().withoutPadding().encodeToString(sample),
+                urlNoPad
+            )
+            assertEquals(sample.toList(), FxACrypto.base64UrlDecode(urlNoPad).toList())
+        }
     }
 }

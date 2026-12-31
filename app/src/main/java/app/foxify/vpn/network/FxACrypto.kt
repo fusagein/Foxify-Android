@@ -8,7 +8,6 @@ import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
@@ -110,7 +109,7 @@ object FxACrypto {
             System.arraycopy(prefix, 0, material, 0, prefix.size)
             System.arraycopy(jsonPayloadUtf8, 0, material, prefix.size, jsonPayloadUtf8.size)
             material[material.lastIndex] = '\n'.code.toByte()
-            Base64.getEncoder().encodeToString(sha256(material))
+            base64StandardEncode(sha256(material))
         } else {
             ""
         }
@@ -133,7 +132,7 @@ object FxACrypto {
             append(payloadHash).append('\n')
             append('\n')
         }
-        val mac = Base64.getEncoder().encodeToString(
+        val mac = base64StandardEncode(
             hmacSha256(reqHmacKey, normalized.toByteArray(StandardCharsets.UTF_8))
         )
         return if (payloadHash.isNotEmpty()) {
@@ -158,7 +157,7 @@ object FxACrypto {
         return try {
             val parts = jwt.trim().split('.')
             if (parts.size < 2) return 0L
-            val payloadBytes = Base64.getUrlDecoder().decode(padBase64(parts[1]))
+            val payloadBytes = base64UrlDecode(parts[1])
             val obj = json.parseToJsonElement(String(payloadBytes, StandardCharsets.UTF_8)).jsonObject
             obj["exp"]?.jsonPrimitive?.longOrNull ?: 0L
         } catch (_: Exception) {
@@ -167,11 +166,69 @@ object FxACrypto {
     }
 
     fun base64UrlNoPad(bytes: ByteArray): String =
-        Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        encodeBase64(bytes, urlSafe = true, padded = false)
 
-    private fun padBase64(input: String): String {
-        val rem = input.length % 4
-        return if (rem == 0) input else input + "=".repeat(4 - rem)
+    fun base64StandardEncode(bytes: ByteArray): String =
+        encodeBase64(bytes, urlSafe = false, padded = true)
+
+    fun base64UrlDecode(input: String): ByteArray {
+        val clean = input.trim().trimEnd('=')
+        if (clean.isEmpty()) return ByteArray(0)
+        val out = ByteArray((clean.length * 3) / 4)
+        var outIdx = 0
+        var buf = 0
+        var bits = 0
+        for (ch in clean) {
+            val v = when (ch) {
+                in 'A'..'Z' -> ch.code - 'A'.code
+                in 'a'..'z' -> ch.code - 'a'.code + 26
+                in '0'..'9' -> ch.code - '0'.code + 52
+                '-', '+' -> 62
+                '_', '/' -> 63
+                else -> throw IllegalArgumentException("Invalid Base64 character: '$ch'")
+            }
+            buf = (buf shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out[outIdx++] = ((buf ushr bits) and 0xFF).toByte()
+            }
+        }
+        return if (outIdx == out.size) out else out.copyOf(outIdx)
+    }
+
+    private fun encodeBase64(bytes: ByteArray, urlSafe: Boolean, padded: Boolean): String {
+        if (bytes.isEmpty()) return ""
+        val alphabet = if (urlSafe) {
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        } else {
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        }
+        val sb = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val hasB1 = i + 1 < bytes.size
+            val hasB2 = i + 2 < bytes.size
+            val b1 = if (hasB1) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (hasB2) bytes[i + 2].toInt() and 0xFF else 0
+
+            val triple = (b0 shl 16) or (b1 shl 8) or b2
+            sb.append(alphabet[(triple ushr 18) and 0x3F])
+            sb.append(alphabet[(triple ushr 12) and 0x3F])
+            if (hasB1) {
+                sb.append(alphabet[(triple ushr 6) and 0x3F])
+            } else if (padded) {
+                sb.append('=')
+            }
+            if (hasB2) {
+                sb.append(alphabet[triple and 0x3F])
+            } else if (padded) {
+                sb.append('=')
+            }
+            i += 3
+        }
+        return sb.toString()
     }
 
     fun toHexLower(bytes: ByteArray): String {

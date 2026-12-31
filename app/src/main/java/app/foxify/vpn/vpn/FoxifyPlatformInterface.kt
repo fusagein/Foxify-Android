@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
+import androidx.annotation.RequiresApi
 import app.foxify.vpn.data.FoxifyStore
 import app.foxify.vpn.model.LogLevel
 import app.foxify.vpn.network.ControlPlaneHttp
@@ -166,29 +167,25 @@ class FoxifyPlatformInterface(
                     return
                 }
                 try {
-                    DnsResolver.getInstance().rawQuery(
-                        physicalNet,
-                        message,
-                        DnsResolver.FLAG_NO_CACHE_LOOKUP,
-                        dnsExecutor,
-                        cancelSignal,
-                        object : DnsResolver.Callback<ByteArray> {
-                            override fun onAnswer(answer: ByteArray, rcode: Int) {
-                                if (isAcceptableAnswer(answer, rcode)) {
-                                    if (completed.compareAndSet(false, true)) {
-                                        ctx.rawSuccess(answer)
-                                    }
-                                } else {
-                                    resolveViaSystemAndDohFallback(rawAnswerOnFailure = answer)
+                    Api29DnsResolver.rawQuery(
+                        network = physicalNet,
+                        message = message,
+                        executor = dnsExecutor,
+                        cancelSignal = cancelSignal,
+                        onAnswer = { answer, rcode ->
+                            if (isAcceptableAnswer(answer, rcode)) {
+                                if (completed.compareAndSet(false, true)) {
+                                    ctx.rawSuccess(answer)
                                 }
+                            } else {
+                                resolveViaSystemAndDohFallback(rawAnswerOnFailure = answer)
                             }
-
-                            override fun onError(innerError: DnsResolver.DnsException) {
-                                resolveViaSystemAndDohFallback(rawAnswerOnFailure)
-                            }
+                        },
+                        onError = {
+                            resolveViaSystemAndDohFallback(rawAnswerOnFailure)
                         }
                     )
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     resolveViaSystemAndDohFallback(rawAnswerOnFailure)
                 }
             }
@@ -197,35 +194,31 @@ class FoxifyPlatformInterface(
             // if the answer has non-zero rcode or 0 address records, fall through to physical network,
             // system resolver, and clean DoH over protected sockets.
             try {
-                DnsResolver.getInstance().rawQuery(
-                    null,
-                    message,
-                    DnsResolver.FLAG_NO_CACHE_LOOKUP,
-                    dnsExecutor,
-                    cancelSignal,
-                    object : DnsResolver.Callback<ByteArray> {
-                        override fun onAnswer(answer: ByteArray, rcode: Int) {
-                            if (isAcceptableAnswer(answer, rcode)) {
-                                if (completed.compareAndSet(false, true)) {
-                                    ctx.rawSuccess(answer)
-                                }
-                            } else {
-                                queryPhysicalNetworkFallback(rawAnswerOnFailure = answer)
+                Api29DnsResolver.rawQuery(
+                    network = null,
+                    message = message,
+                    executor = dnsExecutor,
+                    cancelSignal = cancelSignal,
+                    onAnswer = { answer, rcode ->
+                        if (isAcceptableAnswer(answer, rcode)) {
+                            if (completed.compareAndSet(false, true)) {
+                                ctx.rawSuccess(answer)
                             }
+                        } else {
+                            queryPhysicalNetworkFallback(rawAnswerOnFailure = answer)
                         }
-
-                        override fun onError(error: DnsResolver.DnsException) {
-                            if (cancelSignal.isCanceled) {
-                                if (completed.compareAndSet(false, true)) {
-                                    ctx.errnoCode(OsConstants.ECANCELED)
-                                }
-                                return
+                    },
+                    onError = {
+                        if (cancelSignal.isCanceled) {
+                            if (completed.compareAndSet(false, true)) {
+                                ctx.errnoCode(OsConstants.ECANCELED)
                             }
+                        } else {
                             queryPhysicalNetworkFallback(rawAnswerOnFailure = null)
                         }
                     }
                 )
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 queryPhysicalNetworkFallback(rawAnswerOnFailure = null)
             }
         }
@@ -233,22 +226,73 @@ class FoxifyPlatformInterface(
         override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
             dnsExecutor.execute {
                 try {
-                    val addrs = InetAddress.getAllByName(domain).toList()
-                    val wantV4 = network.isEmpty() || network.endsWith("4")
-                    val wantV6 = network.isEmpty() || network.endsWith("6")
-                    val lines = addrs.mapNotNull { addr ->
-                        val isV6 = addr is Inet6Address
-                        if ((isV6 && wantV6) || (!isV6 && wantV4)) {
-                            stripZoneIndex(addr.hostAddress.orEmpty())
-                        } else {
-                            null
+                    val wantV4 = (network.isEmpty() || network.endsWith("4"))
+                    val wantV6 = (network.isEmpty() || network.endsWith("6")) &&
+                        store.settings.value.ipMode.hasIpv6
+
+                    val sysAddrs = runCatching {
+                        InetAddress.getAllByName(domain)
+                            .filter { DnsWireFallback.isValidPublicAddress(it) }
+                            .filter {
+                                val isV6 = it is Inet6Address
+                                (isV6 && wantV6) || (!isV6 && wantV4)
+                            }
+                    }.getOrDefault(emptyList())
+
+                    val resolved = if (sysAddrs.isNotEmpty()) {
+                        sysAddrs
+                    } else {
+                        controlHttp.resolvePublicAddressesViaDoh(
+                            hostname = domain,
+                            includeIpv6 = wantV6
+                        ).filter {
+                            val isV6 = it is Inet6Address
+                            (isV6 && wantV6) || (!isV6 && wantV4)
                         }
-                    }.filter { it.isNotEmpty() }
-                    ctx.success(lines.joinToString("\n"))
-                } catch (_: Exception) {
+                    }
+
+                    val lines = resolved.mapNotNull { addr ->
+                        stripZoneIndex(addr.hostAddress.orEmpty()).takeIf { it.isNotEmpty() }
+                    }.distinct()
+
+                    if (lines.isNotEmpty()) {
+                        ctx.success(lines.joinToString("\n"))
+                    } else {
+                        ctx.errnoCode(OsConstants.EHOSTUNREACH)
+                    }
+                } catch (_: Throwable) {
                     ctx.errnoCode(OsConstants.EHOSTUNREACH)
                 }
             }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private object Api29DnsResolver {
+        fun rawQuery(
+            network: Network?,
+            message: ByteArray,
+            executor: java.util.concurrent.Executor,
+            cancelSignal: CancellationSignal,
+            onAnswer: (ByteArray, Int) -> Unit,
+            onError: () -> Unit
+        ) {
+            DnsResolver.getInstance().rawQuery(
+                network,
+                message,
+                DnsResolver.FLAG_NO_CACHE_LOOKUP,
+                executor,
+                cancelSignal,
+                object : DnsResolver.Callback<ByteArray> {
+                    override fun onAnswer(answer: ByteArray, rcode: Int) {
+                        onAnswer(answer, rcode)
+                    }
+
+                    override fun onError(error: DnsResolver.DnsException) {
+                        onError()
+                    }
+                }
+            )
         }
     }
 
