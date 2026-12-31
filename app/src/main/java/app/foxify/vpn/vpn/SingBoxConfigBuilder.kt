@@ -166,6 +166,21 @@ object SingBoxConfigBuilder {
                 }
             })
 
+            // HTTP clients: used by sing-box router/DNS HTTP requests when outbound detour is active
+            put("http_clients", buildJsonArray {
+                add(buildJsonObject {
+                    put("tag", "default-http-client")
+                    put("engine", "go")
+                    put("version", 2)
+                    put("tls", buildJsonObject {
+                        put("utls", buildJsonObject {
+                            put("enabled", true)
+                            put("fingerprint", "chrome")
+                        })
+                    })
+                })
+            })
+
             // Inbounds: Android VpnService TUN + authenticated loopback probe port
             put("inbounds", buildJsonArray {
                 add(buildJsonObject {
@@ -191,6 +206,11 @@ object SingBoxConfigBuilder {
                     if (settings.bypassLan) {
                         put("route_exclude_address", buildLanCidrArray(settings.ipMode.hasIpv6))
                     }
+                    put("platform", buildJsonObject {
+                        put("http_proxy", buildJsonObject {
+                            put("enabled", false)
+                        })
+                    })
                 })
 
                 if (loopbackProbePort in 1024..65535 && loopbackProbePassword.isNotBlank()) {
@@ -222,16 +242,16 @@ object SingBoxConfigBuilder {
                     put("server", candidate.host)
                     put("server_port", candidate.port)
                     put("domain_resolver", proxyDomainResolver)
-                    put("connect_timeout", "15s")
+                    put("connect_timeout", "8s")
                     put("tcp_keep_alive", "25s")
                     put("tcp_keep_alive_interval", "10s")
                     put("version", 2)
                     put("disable_version_fallback", true)
-                    put("max_concurrent_streams", 32)
+                    put("max_concurrent_streams", 100)
                     put("stream_receive_window", "16 MB")
                     put("connection_receive_window", "32 MB")
-                    put("keep_alive_period", "15s")
-                    put("idle_timeout", "30s")
+                    put("keep_alive_period", "20s")
+                    put("idle_timeout", "120s")
                     put("dynamic_bearer_token", true)
                     put("headers", buildJsonObject {
                         put("Proxy-Authorization", "Bearer $proxyPassJwt")
@@ -316,6 +336,7 @@ object SingBoxConfigBuilder {
                 put("auto_detect_interface", true)
                 put("find_process", false)
                 put("default_domain_resolver", localDnsTag)
+                put("default_http_client", "default-http-client")
             })
 
             put("experimental", buildJsonObject {

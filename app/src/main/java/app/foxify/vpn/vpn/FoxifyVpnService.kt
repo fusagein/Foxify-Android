@@ -350,11 +350,10 @@ class FoxifyVpnService : VpnService() {
                 fragmentSuffix = " [TLS Fragment]"
             )
             if (fragResult.first != null) {
-                appContainer.store.updateSettings { it.copy(tlsFragmentEnabled = true) }
                 appContainer.store.appendLog(
                     LogLevel.INFO,
                     "TUNNEL",
-                    "Auto-enabled TLS Fragmentation after successful handshake recovery."
+                    "Attempt #$attemptNum recovered using session-only TLS Fragmentation."
                 )
                 return fragResult.first
             }

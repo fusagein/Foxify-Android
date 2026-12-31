@@ -534,7 +534,9 @@ class FoxifyPlatformInterface(
             }
             val ifIndex = resolveInterfaceIndex(best.ifName)
             val isExpensive = !best.caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            val key = "${best.ifName}:$ifIndex:$isExpensive"
+            // Only notify sing-box when the physical interface or its index changes;
+            // meteredness flips on the same interface must not trigger ResetNetwork().
+            val key = "${best.ifName}:$ifIndex"
             if (lastNotifiedIfKey == key) return
             lastNotifiedIfKey = key
             onUnderlyingNetworkChanged?.invoke(best.network)

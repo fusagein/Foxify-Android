@@ -1,5 +1,21 @@
 # Foxify Android — تاریخچه تغییرات (Changelog)
 
+## [1.0.0] (`com.foxify.vpn`, build 11) — 2026-12-31
+
+### رفع ریشه‌ای توقف‌های متناوب و ریست دسته‌ای اتصالات (`report handshake success: go: connection reset by peer`)
+- **رفع گلوگاه هم‌زمانی `http2client` در `SingBoxConfigBuilder.kt`:**
+  - افزایش `max_concurrent_streams` روی `proxy-out` از `32` به `100` تا باز شدن هم‌زمان سوکت‌های متعدد مرورگر/اپ‌ها و DoH مجبور به صف طولانی `dialOffer` / `waitSettings` برای اتصال مجدد نشوند.
+  - افزایش `idle_timeout` از `30s` به `120s` (و `keep_alive_period` به `20s`) برای جلوگیری از قطع و اتصال مکرر نشست‌های HTTP/2 و کاهش `connect_timeout` از `15s` به `8s` برای failover سریع‌تر روی IPهای کند.
+  - افزودن `http_clients` (`default-http-client` با `engine: go`، `version: 2` و `utls: chrome`)، تنظیم `route.default_http_client = "default-http-client"` و غیرفعال‌سازی صریح `tun.platform.http_proxy.enabled = false` هماهنگ با معماری مرجع.
+- **حذف ماندگار شدن خودکار TLS Fragmentation در `FoxifyVpnService.kt`:**
+  - در `tryStartCandidate()`، fallback مربوط به TLS Fragmentation تنها برای همان تلاش/نشست اجرا می‌شود و دیگر `tlsFragmentEnabled = true` را برای همیشه در تنظیمات ذخیره نمی‌کند (تا Handshakeهای بعدی با تأخیر `300ms` کند نشوند).
+- **جلوگیری از `ResetNetwork()` کاذب در تغییر فلگ metered شبکه (`FoxifyPlatformInterface.kt`):**
+  - کلید تشخیص تغییر شبکه در `notifyBestPhysicalInterface()` به `${best.ifName}:$ifIndex` محدود شد تا تغییر وضعیت `isExpensive` روی همان اینترفیس فیزیکی باعث ریست شدن کل نشست‌های HTTP/2 نشود.
+- **تست و بیلد نسخه ۱۱ (`FoxifyUnitTests.kt`, `app/build.gradle.kts`):**
+  - به‌روزرسانی آزمون `singBoxConfigBuilder_buildsValidHttp2ConnectAndTlsFragmentConfig` (**۱۷ از ۱۷** پاس شده) و ارتقای `versionCode = 11` با امضای ثابت `df931eca94f5b4101c05287096b27c0f8c6214c101875839aa642df072bb2be7`.
+
+---
+
 ## [1.0.0] (`com.foxify.vpn`, build 10) — 2026-12-31
 
 ### رفع ریشه‌ای سازگاری API سطح پایین اندروید (اندروید ۷ تا ۱۵ / API 24–35)

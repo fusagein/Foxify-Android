@@ -144,21 +144,30 @@ class FoxifyUnitTests {
         assertEquals(2, proxyOut["version"]?.jsonPrimitive?.int)
         assertTrue(proxyOut["disable_version_fallback"]!!.jsonPrimitive.boolean)
         assertTrue(proxyOut["dynamic_bearer_token"]!!.jsonPrimitive.boolean)
-        assertEquals(32, proxyOut["max_concurrent_streams"]?.jsonPrimitive?.int)
+        assertEquals(100, proxyOut["max_concurrent_streams"]?.jsonPrimitive?.int)
         assertEquals("16 MB", proxyOut["stream_receive_window"]?.jsonPrimitive?.content)
         assertEquals("32 MB", proxyOut["connection_receive_window"]?.jsonPrimitive?.content)
-        assertEquals("15s", proxyOut["keep_alive_period"]?.jsonPrimitive?.content)
-        assertEquals("30s", proxyOut["idle_timeout"]?.jsonPrimitive?.content)
+        assertEquals("20s", proxyOut["keep_alive_period"]?.jsonPrimitive?.content)
+        assertEquals("120s", proxyOut["idle_timeout"]?.jsonPrimitive?.content)
         assertEquals("25s", proxyOut["tcp_keep_alive"]?.jsonPrimitive?.content)
         assertEquals("10s", proxyOut["tcp_keep_alive_interval"]?.jsonPrimitive?.content)
-        assertEquals("15s", proxyOut["connect_timeout"]?.jsonPrimitive?.content)
+        assertEquals("8s", proxyOut["connect_timeout"]?.jsonPrimitive?.content)
         val tlsObj = proxyOut["tls"]!!.jsonObject
         assertTrue(tlsObj["fragment"]!!.jsonPrimitive.boolean)
         assertEquals("300ms", tlsObj["fragment_fallback_delay"]?.jsonPrimitive?.content)
         assertTrue(tlsObj["utls"]!!.jsonObject["enabled"]!!.jsonPrimitive.boolean)
         assertEquals("chrome", tlsObj["utls"]!!.jsonObject["fingerprint"]?.jsonPrimitive?.content)
 
-        val rules = parsed["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        val httpClients = parsed["http_clients"]!!.jsonArray
+        assertEquals(1, httpClients.size)
+        val defaultHttpClient = httpClients[0].jsonObject
+        assertEquals("default-http-client", defaultHttpClient["tag"]?.jsonPrimitive?.content)
+        assertEquals("go", defaultHttpClient["engine"]?.jsonPrimitive?.content)
+        assertEquals(2, defaultHttpClient["version"]?.jsonPrimitive?.int)
+
+        val routeObj = parsed["route"]!!.jsonObject
+        assertEquals("default-http-client", routeObj["default_http_client"]?.jsonPrimitive?.content)
+        val rules = routeObj["rules"]!!.jsonArray.map { it.jsonObject }
         assertTrue(
             rules.any {
                 it["network"]?.jsonPrimitive?.content == "udp" &&
@@ -189,6 +198,7 @@ class FoxifyUnitTests {
         val tunAddrs = tunIn["address"]!!.jsonArray.map { it.jsonPrimitive.content }
         assertEquals(listOf("172.19.0.1/30"), tunAddrs)
         assertNotNull(tunIn["route_exclude_address"])
+        assertFalse(tunIn["platform"]!!.jsonObject["http_proxy"]!!.jsonObject["enabled"]!!.jsonPrimitive.boolean)
 
         // Reject insecure http:// custom DoH
         var rejectedInsecure = false
